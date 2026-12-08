@@ -11,7 +11,7 @@ struct ApprovalCardBody: View {
     @FocusState private var noteFocused: Bool
     /// 这块正文实际拿到的宽度。岛的高度（IslandModel.replyHeight）用面板宽度减同样的边距来算，两边量的是同一个宽度。
     @State private var contentWidth = ApprovalMetrics.contentWidth(panelWidth: ApprovalMetrics.defaultPanelWidth)
-    /// 面板此刻是不是键盘窗口。不是的话 ⌘↩ / ⌘⌫ 根本到不了这里，就不显示快捷键提示。
+    /// 面板此刻是不是键盘窗口。不是的话 ⌘↩ / ⌘− 根本到不了这里，就不显示快捷键提示。
     @State private var panelIsKey = false
     /// 放不下、要滚的命令 / 补丁已经滚到底：到底了底边就不再淡出。
     @State private var scrolledToEnd = false
@@ -214,8 +214,9 @@ struct ApprovalCardBody: View {
                     let t = denyNote.trimmingCharacters(in: .whitespacesAndNewlines)
                     submit(.deny(t.isEmpty ? nil : t))
                 }
-                // 在备注框里打字时 ⌘⌫ 是「删到行首」，不能被拒绝按钮抢走（也免得半句话就拒绝了）。
-                .keyboardShortcut(noteFocused ? nil : KeyboardShortcut(.delete, modifiers: .command))
+                // ⌘− 拒绝。不用 ⌘⌫：真按 ⌫ 时 AppKit 给的字符是 U+007F，SwiftUI 的 .delete（U+0008）对不上，按了没反应；
+                // ⌘⌫ 在备注框里还是「删到行首」。⌘− 不是编辑快捷键，写备注时也能直接按，拒绝时带上写的话。
+                .keyboardShortcut(KeyboardShortcut("-", modifiers: .command))
             }
         }
     }
@@ -226,7 +227,7 @@ struct ApprovalCardBody: View {
         store.submitApproval(choice, for: request.id)
     }
 
-    /// 键盘触发的提交（⌘↩ / ⌘⌫ / 备注框回车）不算数的情况：按住不放的连发，或卡片出来还不到 0.4 秒。
+    /// 键盘触发的提交（⌘↩ / ⌘− / 备注框回车）不算数的情况：按住不放的连发，或卡片出来还不到 0.4 秒。
     /// 免得按住 ⌘↩ 一路把后面排队的卡片全允许掉，或给上一张按的键落到刚换上来的这张。鼠标点击不受影响。
     private var keyboardSubmitBlocked: Bool {
         guard let e = NSApp.currentEvent, e.type == .keyDown else { return false }
@@ -247,13 +248,13 @@ struct ApprovalCardBody: View {
         .modifier(PalControlGlass(shape: Capsule(), selected: emphasized))
     }
 
-    /// 面板拿着键盘时才提示快捷键；备注框在打字时 ⌘⌫ 不归拒绝按钮，就不提它。
+    /// 面板拿着键盘时才提示快捷键。高风险时没有 ⌘↩，只提 ⌘−。提示里的「−」是减号键（U+2212 只为显示清楚）。
     private var shortcutHint: String? {
         guard panelIsKey else { return nil }
         var parts: [String] = []
         if !risky { parts.append(L("⌘↩ 允许本次", "⌘↩ Allow Once")) }
-        if !noteFocused { parts.append(L("⌘⌫ 拒绝", "⌘⌫ Deny")) }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        parts.append(L("⌘− 拒绝", "⌘− Deny"))
+        return parts.joined(separator: " · ")
     }
 
     private var footer: some View {
@@ -283,6 +284,9 @@ struct ApprovalCardBody: View {
         .font(Pal.micro())
         .foregroundStyle(Pal.ink3)
         .frame(height: ApprovalMetrics.footerH)
+        // 面板四角是 30pt 的圆角：页脚贴着 panelPad 放会挤到弧线上。左右多缩 4（和额度页脚一样是 panelPad + 4），底下多留一点。
+        .padding(.horizontal, ApprovalMetrics.footerInset)
+        .padding(.bottom, ApprovalMetrics.footerBottom)
     }
 }
 
@@ -327,6 +331,9 @@ enum ApprovalMetrics {
     static let noteH: CGFloat = 28
     static let buttonH: CGFloat = 32
     static let footerH: CGFloat = 14
+    /// 页脚比按钮多缩进的左右距离、底下多留的距离（避开面板圆角）。
+    static let footerInset: CGFloat = 4
+    static let footerBottom: CGFloat = 4
     /// 命令 / 补丁最多直接显示几行，再多就在里面滚。
     static let commandMax = 7
     static let descMaxLines = 2
@@ -440,7 +447,7 @@ enum ApprovalMetrics {
         if d.risk != nil { h += gap + riskH }
         h += gap + noteH
         h += gap + buttonH
-        h += gap + footerH
+        h += gap + footerH + footerBottom
         return ApprovalBlockLayout(descH: descH, blockH: block, blockContentH: content, placeH: placeH,
                                    cardH: card, bodyH: h)
     }
