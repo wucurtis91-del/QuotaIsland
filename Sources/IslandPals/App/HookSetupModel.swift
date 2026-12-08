@@ -118,8 +118,8 @@ final class HookSetupModel: ObservableObject {
             return L("App 现在是从安装盘或临时位置打开的。先把它拖进「应用程序」文件夹再打开，才能接入。",
                      "The app is running from the disk image or a temporary location. Move it to Applications and open it again to connect.")
         case .hookMissing:
-            return L("App 里找不到钩子程序 islandpals-hook，重新安装 App 后再接入。",
-                     "The hook tool islandpals-hook is missing from the app. Reinstall the app, then connect.")
+            return L("App 里找不到 QuotaIsland 的钩子程序，重新安装 App 后再接入。",
+                     "QuotaIsland's hook tool is missing from the app. Reinstall the app, then connect.")
         }
     }
 

@@ -988,10 +988,11 @@ final class SessionStore: ObservableObject {
 
     /// 演示用的审批内容（截图、自测用）。
     private func demoApproval(kind: String, agent a: AgentKind) -> (tool: String, detail: ApprovalDetail) {
-        let cwd = "~/Documents/IslandPals"
+        // 演示里只出现对外的名字 QuotaIsland（截图会用到），不出现内部的 IslandPals。
+        let cwd = "~/Documents/QuotaIsland"
         if kind == "approval-edit" {
             var d = ApprovalDetail()
-            d.path = "~/Documents/IslandPals/Sources/IslandPals/Monitor/QuotaSources.swift"
+            d.path = "~/Documents/QuotaIsland/Sources/Monitor/QuotaSources.swift"
             d.oldText = "var minInterval: TimeInterval = 15 * 60"
             d.newText = "var minInterval: TimeInterval = 5 * 60"
             d.cwd = cwd
@@ -1008,13 +1009,13 @@ final class SessionStore: ObservableObject {
         } else {
             switch a {
             case .codex:
-                d.command = "swift build -c release --product IslandPals\nsh Tools/monitor-check/run.sh"
+                d.command = "swift build -c release\nsh Tools/monitor-check/run.sh"
                 d.description = L("编译并跑额度模块的检查", "Build and run the quota checks")
             case .antigravity:
                 d.command = "npm run test -- --watch=false"
                 d.agyAllowPrefix = "npm run"
             default:
-                d.command = "scripts/build.sh --install && open /Applications/IslandPals.app"
+                d.command = "scripts/build.sh --install && open -a QuotaIsland"
                 d.description = L("重新编译并安装 QuotaIsland", "Rebuild and install QuotaIsland")
                 d.suggestions = [PermissionSuggestion(label: "Bash(scripts/build.sh:*) · " + L("本项目", "this project"), raw: Data("{}".utf8))]
             }

@@ -2,7 +2,7 @@
 # 编译并打包成标准 macOS 软件 IslandPals.app（带专属应用图标、原生桌面小组件与可选 DMG 安装包）。
 #   scripts/build.sh            只打包到 build/IslandPals.app
 #   scripts/build.sh --install  打包、装到 /Applications/IslandPals.app 并启动
-#   scripts/build.sh --dmg      另外生成 build/IslandPals.dmg 安装镜像
+#   scripts/build.sh --dmg      另外生成 build/QuotaIsland-<版本>.dmg 安装镜像
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -40,7 +40,7 @@ if [[ -d "Resources/Mascots" ]]; then
 fi
 
 VERSION="0.3.0"
-BUILD="55"
+BUILD="56"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -133,12 +133,12 @@ for arg in "$@"; do
 done
 
 if [[ "$DO_DMG" == "1" ]]; then
-  DMG="build/IslandPals-${VERSION}.dmg"
+  DMG="build/QuotaIsland-${VERSION}.dmg"
   STAGE="$(mktemp -d)"
   cp -R "$APP" "$STAGE/IslandPals.app"
   ln -s /Applications "$STAGE/Applications"
   rm -f "$DMG"
-  hdiutil create -volname "IslandPals" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+  hdiutil create -volname "QuotaIsland" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
   rm -rf "$STAGE"
   echo "生成安装包：${DMG}"
 fi
