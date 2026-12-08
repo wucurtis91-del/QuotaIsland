@@ -30,11 +30,11 @@ func nextEvent(_ timeout: Double = 5) -> [String: Any]? {
 }
 
 struct Run { let proc: Process; let out: Pipe }
-func startHook(_ args: [String], _ payload: [String: Any]) -> Run {
+func startHook(_ args: [String], _ payload: [String: Any], env: [String: String] = [:]) -> Run {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: hookBin)
     p.arguments = args
-    p.environment = ProcessInfo.processInfo.environment
+    p.environment = ProcessInfo.processInfo.environment.merging(env) { _, new in new }
     let inp = Pipe(), out = Pipe()
     p.standardInput = inp; p.standardOutput = out; p.standardError = FileHandle.nullDevice
     try! p.run()
@@ -208,17 +208,59 @@ DispatchQueue.global().async {
         check(!got && out.isEmpty, "Codex 提问的普通那组钩子：不报事件、不打印")
     }
 
-    // Antigravity：PreToolUse run_command
+    // Antigravity：PreToolUse run_command。它自己的权限设置决定钩子等不等岛上回话（~/.gemini/config/config.json）。
+    let agyConfigDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config")
+    try? FileManager.default.createDirectory(at: agyConfigDir, withIntermediateDirectories: true)
+    func agySettings(_ preset: String, _ policy: String) {
+        let obj: [String: Any] = ["userSettings": ["permissionPreset": preset, "autoExecutionPolicy": policy]]
+        try! JSONSerialization.data(withJSONObject: obj).write(to: agyConfigDir.appendingPathComponent("config.json"))
+    }
     let agyPre: [String: Any] = ["conversationId": "rt-agy", "hookEventName": "PreToolUse", "cwd": "/tmp/a",
                                  "toolCall": ["id": "1", "name": "run_command", "args": ["CommandLine": "npm run build", "Cwd": "/tmp/a"]]]
     let agyArgs = ["antigravity", "PreToolUse", "--interactive"]
+
+    // Turbo / 急切自动执行 / 没有设置文件：Antigravity 自己不问，钩子只是通知——不等回话、什么都不打印
+    //（打印 {} 会被 Antigravity 当成拒绝：「tool call denied by pre-tool hook: 」）
+    for (label, write) in [("Turbo", { agySettings("AGENT_PERMISSION_PRESET_TURBO", "CASCADE_COMMANDS_AUTO_EXECUTION_OFF") }),
+                           ("急切自动执行", { agySettings("AGENT_PERMISSION_PRESET_DEFAULT", "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER") }),
+                           ("没有设置文件", { try? FileManager.default.removeItem(at: agyConfigDir.appendingPathComponent("config.json")) })] {
+        write()
+        let started = Date()
+        t = roundTrip(agyArgs, agyPre, reply: nil)
+        check(t.event?["expectReply"] == nil && t.event?["approval"] == nil && t.event?["tool"] as? String == "run_command",
+              "Antigravity \(label)：命令只发通知，不等岛上回话")
+        check(t.out.isEmpty && Date().timeIntervalSince(started) < 3, "Antigravity \(label)：立刻返回、什么都不打印（不拦）")
+    }
+
+    // 需要审核：Antigravity 自己本来就要问 → 等岛上回话
+    agySettings("AGENT_PERMISSION_PRESET_REQUEST_REVIEW", "CASCADE_COMMANDS_AUTO_EXECUTION_OFF")
     t = roundTrip(agyArgs, agyPre, reply: ["action": "allow"])
+    check(t.event?["expectReply"] as? Bool == true, "Antigravity 需要审核：等岛上回话")
     check((t.event?["approval"] as? [String: Any])?["command"] as? String == "npm run build", "Antigravity：读到 CommandLine")
     check(t.out == #"{"decision":"allow"}"#, "Antigravity 允许 → {\"decision\":\"allow\"}")
     t = roundTrip(agyArgs, agyPre, reply: ["action": "deny", "message": "换个命令"])
     check(json(t.out)?["decision"] as? String == "deny" && (json(t.out)?["reason"] as? String ?? "").contains("换个命令"), "Antigravity 拒绝 → deny + reason")
     t = roundTrip(agyArgs, agyPre, reply: ["action": "passthrough"])
-    check(t.out == "{}", "Antigravity 放行 → {}（交回它自己判断）")
+    check(t.out.isEmpty, "Antigravity 放行 → 什么都不打印（交回它自己判断；打印 {} 会被当成拒绝）")
+
+    // 那份设置只管桌面版：命令行（agy）的对话在 ~/.gemini/antigravity-cli/ 下，它自己在终端里问，岛上不等
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    var cliPre = agyPre
+    cliPre["transcriptPath"] = home + "/.gemini/antigravity-cli/brain/rt-agy/transcript.jsonl"
+    cliPre["artifactDirectoryPath"] = home + "/.gemini/antigravity-cli/brain/rt-agy"
+    do {
+        let started = Date()
+        t = roundTrip(agyArgs, cliPre, reply: nil)
+        check(t.event?["expectReply"] == nil && t.event?["approval"] == nil && t.out.isEmpty
+              && Date().timeIntervalSince(started) < 3,
+              "Antigravity 命令行（需要审核）：命令只通知、不等、不打印，交给它自己的终端")
+    }
+    var appPre = agyPre
+    appPre["transcriptPath"] = home + "/.gemini/antigravity/brain/rt-agy/transcript.jsonl"
+    appPre["artifactDirectoryPath"] = home + "/.gemini/antigravity/brain/rt-agy"
+    t = roundTrip(agyArgs, appPre, reply: ["action": "allow"])
+    check(t.event?["expectReply"] as? Bool == true && t.out == #"{"decision":"allow"}"#,
+          "Antigravity 桌面版（需要审核，带对话路径）：照样等岛上回话")
 
     // Antigravity 的 ask_question：questions 是一段 JSON 字符串，选项是纯文字
     var agyQ = agyPre
@@ -236,7 +278,35 @@ DispatchQueue.global().async {
     check(json(t.out)?["decision"] as? String == "deny" && (json(t.out)?["reason"] as? String ?? "").contains("跳过"),
           "Antigravity 提问跳过 → deny + 说明")
     t = roundTrip(agyArgs, agyQ, reply: ["action": "passthrough"])
-    check(t.out == "{}", "Antigravity 提问放行 → {}（它自己的提问框出来）")
+    check(t.out.isEmpty, "Antigravity 提问放行 → 什么都不打印（它自己的提问框出来）")
+    t = roundTrip(agyArgs, agyQ, reply: ["action": "answer", "answer": "", "answers": [:]])
+    check(t.out.isEmpty, "Antigravity 提问回了空答案 → 什么都不打印")
+    // Turbo 下提问照样等岛上回答（提问和权限设置无关）
+    agySettings("AGENT_PERMISSION_PRESET_TURBO", "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER")
+    t = roundTrip(agyArgs, agyQ, reply: ["action": "skip"])
+    check(t.event?["expectReply"] as? Bool == true && json(t.out)?["decision"] as? String == "deny",
+          "Antigravity Turbo 下的提问：照样等岛上回答")
+    agySettings("AGENT_PERMISSION_PRESET_REQUEST_REVIEW", "CASCADE_COMMANDS_AUTO_EXECUTION_OFF")
+
+    // App 没开（换一个没有事件通道的家目录）：命令和提问都立刻返回、什么都不打印
+    let noApp = FileManager.default.temporaryDirectory.appendingPathComponent("ipals-noapp-\(getpid())")
+    try? FileManager.default.createDirectory(at: noApp.appendingPathComponent(".gemini/config"), withIntermediateDirectories: true)
+    try? JSONSerialization.data(withJSONObject: ["userSettings": ["permissionPreset": "AGENT_PERMISSION_PRESET_REQUEST_REVIEW"]])
+        .write(to: noApp.appendingPathComponent(".gemini/config/config.json"))
+    for (label, payload) in [("命令", agyPre), ("提问", agyQ)] {
+        let started = Date()
+        let out = finish(startHook(agyArgs, payload, env: ["CFFIXED_USER_HOME": noApp.path]))
+        check(out.isEmpty && Date().timeIntervalSince(started) < 3, "Antigravity App 没开时的\(label)：立刻返回、什么都不打印")
+    }
+    try? FileManager.default.removeItem(at: noApp)
+
+    // 别的 Antigravity 事件：没带 --interactive 的 PreToolUse 不打印；PreInvocation 回 {}；Stop 回 allow
+    t = roundTrip(["antigravity", "PreToolUse"], agyPre, reply: nil)
+    check(t.event?["expectReply"] == nil && t.out.isEmpty, "Antigravity 普通 PreToolUse：不等回话、什么都不打印")
+    t = roundTrip(["antigravity", "PreInvocation"], ["conversationId": "rt-agy", "hookEventName": "PreInvocation"], reply: nil)
+    check(t.out == "{}", "Antigravity PreInvocation → {}")
+    t = roundTrip(["antigravity", "Stop"], ["conversationId": "rt-agy", "hookEventName": "Stop", "fullyIdle": true], reply: nil)
+    check(t.out == #"{"decision":"allow"}"#, "Antigravity Stop → {\"decision\":\"allow\"}")
 
     // 超长命令：标记被截断
     var longPre = agyPre

@@ -305,15 +305,25 @@ if let input = rawToolInput {
 }
 
 // 审批详情：只在要你批准的那一刻带上，交给岛上的批准卡片展示（只走本机私有 socket，不落盘）。
-//   Claude Code / Codex：PermissionRequest；Antigravity：带 --interactive 的 PreToolUse（只装在 run_command 上）。
+//   Claude Code / Codex：PermissionRequest；Antigravity：带 --interactive 的 PreToolUse，且它自己本来就要问你（见 agyCommandWaits）。
 func clip(_ s: String, _ n: Int) -> String {
     let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
     return t.count > n ? String(t.prefix(n)) + "…" : t
 }
 // 顶层代码按顺序执行：toolLower 要在第一次用到之前算好
 let toolLower = (toolName ?? "").lowercased()
-let isApprovalEvent = (event == "PermissionRequest" && !questionTools.contains(toolLower))
-    || (agent == "antigravity" && event == "PreToolUse" && interactiveFlag && !questionTools.contains(toolLower))
+// Antigravity 没有 PermissionRequest，命令批准只能挂在 PreToolUse（run_command）上。为了和 Claude 一样「只在它要你批准时才来」：
+// 只有 Antigravity 按自己的设置本来就要问你（需要审核 / 自动执行关闭）时，才等岛上回话。
+// Turbo、急切自动执行这些不问的设置下，这一下只是通知：不等 App、什么都不打印，App 卡住或没开也拦不住它。
+// 那份设置只管桌面版：命令行（agy）不看它，自己在终端里问、--print 时直接拒，所以命令行的命令也只通知。
+let agyCommandWaits: Bool = {
+    guard agent == "antigravity", event == "PreToolUse", interactiveFlag, !questionTools.contains(toolLower),
+          !AntigravityRules.isCLISession(transcriptPath: str("transcriptPath"),
+                                         artifactDirectoryPath: str("artifactDirectoryPath")) else { return false }
+    let s = AntigravityRules.readPermissionSettings()
+    return AntigravityRules.asksBeforeEveryCommand(preset: s.preset, policy: s.policy)
+}()
+let isApprovalEvent = (event == "PermissionRequest" && !questionTools.contains(toolLower)) || agyCommandWaits
 if isApprovalEvent {
     var d: [String: Any] = [:]
     let input = rawToolInput ?? [:]
@@ -403,12 +413,12 @@ func emit(_ obj: [String: Any]) {
 // 要等你在岛上回复的钩子（装的时候带 --interactive，超时 300 秒）：
 //   Claude Code：PermissionRequest、Elicitation、AskUserQuestion
 //   Codex：PermissionRequest、request_user_input 的 PreToolUse
-//   Antigravity：PreToolUse（run_command、ask_question）
+//   Antigravity：PreToolUse 的 ask_question；run_command 只在它自己本来就要问你时（agyCommandWaits）
 let isInteractive = interactiveFlag && (
     (agent == "claude" && (event == "PermissionRequest" || event == "Elicitation"
                            || (event == "PreToolUse" && toolLower == "askuserquestion")))
     || (agent == "codex" && (event == "PermissionRequest" || (event == "PreToolUse" && toolLower == "request_user_input")))
-    || (agent == "antigravity" && event == "PreToolUse")
+    || (agent == "antigravity" && event == "PreToolUse" && (questionTools.contains(toolLower) || agyCommandWaits))
 )
 
 if isInteractive {
@@ -421,27 +431,29 @@ if isInteractive {
     }
 
     if agent == "antigravity" {
-        // Antigravity：{"decision": "allow" | "deny", "reason": …}；没回答就输出空对象，交回它自己的规则处理。
+        // Antigravity：{"decision": "allow" | "deny", "reason": …}。decision 是必填的：打印 {} 会被它当成拒绝，
+        // 所以没回答（App 没开、你在那个会话上、超时、点了关闭）时什么都不打印，交回它自己的规则处理。
+        func agyOut(_ decision: String, _ reason: String? = nil) {
+            if let line = AntigravityRules.preToolUseOutput(decision: decision, reason: reason) { print(line) }
+        }
         // ask_question：钩子只能拦下，拦下时把你的回答写在 reason 里交给它
         if questionTools.contains(toolLower), action == "answer" || action == "skip", let resp {
             let answers = islandAnswers(resp, askQuestions(rawToolInput))
             if action == "skip" {
-                emit(["decision": "deny", "reason": skippedReason])
+                agyOut("deny", skippedReason)
             } else if !answers.isEmpty {
-                emit(["decision": "deny", "reason": answeredReason(answers, agyStyle: true)])
-            } else {
-                emit([:])
+                agyOut("deny", answeredReason(answers, agyStyle: true))
             }
             exit(0)
         }
         switch action {
         case "allow", "allowAlways":
-            emit(["decision": "allow"])
+            agyOut("allow")
         case "deny":
-            emit(["decision": "deny", "reason": message.map { "用户在 QuotaIsland 灵动岛拒绝了这条命令：\($0)" }
-                    ?? "用户在 QuotaIsland 灵动岛拒绝了这条命令"])
+            agyOut("deny", message.map { "用户在 QuotaIsland 灵动岛拒绝了这条命令：\($0)" }
+                    ?? "用户在 QuotaIsland 灵动岛拒绝了这条命令")
         default:
-            emit([:])
+            break
         }
         exit(0)
     }
@@ -520,7 +532,13 @@ if isInteractive {
 PalsWire.send(out)
 
 // 各家要的标准输出。Claude 的 UserPromptSubmit 会把标准输出当成上下文，所以 Claude 和 Codex 什么都不打印。
+// Antigravity：Stop 回 allow（照常停下）；PreToolUse 什么都不打印（{} 没有 decision，会被当成拒绝）；
+// 其余（PreInvocation 等）回 {}，表示没什么要加的。
 if agent == "antigravity" {
-    print(event.lowercased() == "stop" ? "{\"decision\":\"allow\"}" : "{}")
+    if event.lowercased() == "stop" {
+        print("{\"decision\":\"allow\"}")
+    } else if event != "PreToolUse" {
+        print("{}")
+    }
 }
 exit(0)

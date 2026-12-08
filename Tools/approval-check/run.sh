@@ -7,11 +7,13 @@ DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$DIR/../.." && pwd)
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
+sed 's/^import PalsCore$//' "$ROOT/Sources/IslandPals/Sessions/Approvals.swift" > "$OUT/Approvals.swift"
 swiftc -swift-version 5 -o "$OUT/approval-check" \
   "$ROOT/Sources/IslandPals/Contracts/Contracts.swift" \
   "$ROOT/Sources/IslandPals/Sessions/Models.swift" \
   "$ROOT/Sources/IslandPals/Sessions/TurnEnd.swift" \
-  "$ROOT/Sources/IslandPals/Sessions/Approvals.swift" \
+  "$ROOT/Sources/PalsCore/AntigravityRules.swift" \
+  "$OUT/Approvals.swift" \
   "$DIR/main.swift" 2>&1 | grep -v "^$" || true
 test -x "$OUT/approval-check"
 defaults delete approval-check >/dev/null 2>&1 || true

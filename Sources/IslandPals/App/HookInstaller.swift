@@ -486,7 +486,8 @@ enum HookSpec {
             HookJSONMember("PreInvocation", .array([hook(command(bin: bin, ["antigravity", "PreInvocation"]), timeout: 5)])),
             HookJSONMember("Stop", .array([hook(command(bin: bin, ["antigravity", "Stop"]), timeout: 5)])),
             HookJSONMember("PreToolUse", .array([
-                // 命令批准和提问（ask_question）都要等你在岛上处理
+                // 提问（ask_question）等你在岛上回答；命令（run_command）只在 Antigravity 按自己的设置本来就要问你时才等，
+                // Turbo、急切自动执行下只是通知，立刻返回、什么都不打印（见 islandpals-hook 的 agyCommandWaits）。
                 group(matcher: "run_command|ask_question",
                       [hook(command(bin: bin, ["antigravity", "PreToolUse"], interactive: true), timeout: 300)]),
             ])),

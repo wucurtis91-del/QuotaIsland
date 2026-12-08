@@ -1,4 +1,5 @@
 import Foundation
+import PalsCore
 
 /// 岛上批准用到的规则：解析钩子带来的审批详情、看出高风险命令、给 Claude 的权限建议起名字、
 /// 判断 Antigravity 的命令要不要拦到岛上，以及 Antigravity 的「总是允许」名单。
@@ -329,17 +330,12 @@ enum Approvals {
 
     /// Antigravity 的权限设置（~/.gemini/config/config.json 的 userSettings）。只读，按修改时间缓存。
     private static func agySettings() -> AgySettings {
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config/config.json")
+        let url = AntigravityRules.configURL
         let m = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
         agyLock.lock(); defer { agyLock.unlock() }
         if let c = agyCache, c.mtime == m { return c.value }
-        var v = AgySettings()
-        if let data = try? Data(contentsOf: url),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let us = obj["userSettings"] as? [String: Any] {
-            v.preset = us["permissionPreset"] as? String
-            v.policy = us["autoExecutionPolicy"] as? String
-        }
+        let r = AntigravityRules.readPermissionSettings(at: url)
+        let v = AgySettings(preset: r.preset, policy: r.policy)
         agyCache = (m, v)
         return v
     }
@@ -347,12 +343,10 @@ enum Approvals {
     /// 这条 Antigravity 命令要不要拦到岛上让你批准：只有它按自己的设置本来就要问你时才拦
     ///（权限预设是「需要审核」，或命令自动执行是「关闭」）。
     /// 其余设置（Turbo、急切、自动、沙盒里执行、审核过的…）都交回给它自己判断，岛上不插手。
+    /// 钩子程序那边用同一条规则（AntigravityRules），这种时候连等都不等。
     static func agyNeedsApproval() -> Bool {
         let s = agySettings()
-        let preset = s.preset ?? ""
-        let policy = s.policy ?? ""
-        if preset.hasSuffix("_TURBO") || policy.hasSuffix("_EAGER") { return false }
-        return preset.hasSuffix("_REQUEST_REVIEW") || policy.hasSuffix("_OFF")
+        return AntigravityRules.asksBeforeEveryCommand(preset: s.preset, policy: s.policy)
     }
 
     /// 命令里只有普通字符：字母数字、空格和 _ . / : = @ % + , - ~ 以及成对用的引号。

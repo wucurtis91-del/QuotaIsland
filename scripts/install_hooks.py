@@ -101,6 +101,7 @@ def agy_group(b):
     return {
         "PreInvocation": [hook(cmd(b, "antigravity", "PreInvocation"), 5)],
         "Stop": [hook(cmd(b, "antigravity", "Stop"), 5)],
+        # ask_question 等你在岛上回答；run_command 只在 Antigravity 自己本来就要问你时才等，Turbo 下只是通知（不拦）
         "PreToolUse": [{"matcher": "run_command|ask_question",
                         "hooks": [hook(cmd(b, "antigravity", "PreToolUse", interactive=True), 300)]}],
     }
