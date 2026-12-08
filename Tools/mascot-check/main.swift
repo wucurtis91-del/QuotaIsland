@@ -3,7 +3,7 @@ import Foundation
 let rootPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : FileManager.default.currentDirectoryPath
 let root = URL(fileURLWithPath: rootPath)
 let resDir = root.appendingPathComponent("Resources/Mascots")
-let brokenURL = root.appendingPathComponent("docs/handoff/04-mascots/packs/broken.json")
+let brokenURL = root.appendingPathComponent("Tools/mascot-check/broken.json")
 
 var failures = 0
 var counts: [MascotCharacter: Int] = [:]
