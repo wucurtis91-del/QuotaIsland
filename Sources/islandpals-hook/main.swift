@@ -70,9 +70,15 @@ do {
         var rec: [String: Any] = ["t": Date().timeIntervalSince1970, "event": event, "agent": agent,
                                   "keys": payload.keys.sorted()]
         if let t = toolName { rec["tool"] = t }
-        for k in ["agent_id", "agent_type", "permission_mode", "stop_hook_active"] {
+        for k in ["agent_id", "agent_type", "permission_mode", "stop_hook_active", "fullyIdle", "terminationReason", "continuationActive"] {
             if let v = payload[k] { rec[k] = "\(v)" }
         }
+        // 回合结束时后台还剩几件活（只记数量和种类，不记命令内容）
+        if let bg = payload["background_tasks"] as? [[String: Any]] {
+            rec["bg"] = bg.map { "\($0["type"] ?? "?")/\($0["status"] ?? "?")" }
+        }
+        if let cr = payload["session_crons"] as? [Any] { rec["crons"] = cr.count }
+        if event == "UserPromptSubmit", let p = payload["prompt"] as? String { rec["autoWake"] = TurnSignals.isAutoWake(prompt: p) }
         if let sid = out["session"] as? String { rec["session8"] = String(sid.prefix(8)) }
         if let d = try? JSONSerialization.data(withJSONObject: rec, options: [.sortedKeys]),
            var line = String(data: d, encoding: .utf8) {
@@ -104,6 +110,28 @@ if let v = env["__CFBundleIdentifier"], !v.isEmpty { out["hostBundle"] = v }
 if let v = env["ITERM_SESSION_ID"], !v.isEmpty { out["itermSession"] = v }
 if let v = str("rootConversationId", "root_conversation_id") { out["rootSession"] = v }
 
+// 系统自己把会话叫醒（后台任务做完、别的会话发来消息……），不是你发的新消息。
+if event == "UserPromptSubmit", let p = payload["prompt"] as? String, TurnSignals.isAutoWake(prompt: p) {
+    out["autoWake"] = true
+}
+
+// 回合结束：带上「活其实还没干完」的信号，App 据此决定报不报完成。
+//   Claude Code：background_tasks（还在跑的后台活）、session_crons（定好了待会儿叫醒它）
+//   Antigravity：fullyIdle 为 false = 后台还有活；terminationReason；计划状态从对话记录里读
+if event == "Stop" {
+    if let bg = payload["background_tasks"] as? [Any] { out["bgTasks"] = bg.count }
+    if let cr = payload["session_crons"] as? [Any] { out["wakeups"] = cr.count }
+    if agent == "antigravity" {
+        if let idle = payload["fullyIdle"] as? Bool, !idle { out["bgTasks"] = 1 }
+        if let r = str("terminationReason") { out["stopReason"] = r }
+        if let tp = str("transcriptPath") {
+            let turn = TurnSignals.antigravityTurn(transcriptAt: tp)
+            if let s = turn.steps { out["planSteps"] = s }
+            if let t = turn.lastTool { out["lastTool"] = t }
+        }
+    }
+}
+
 // 工具输入：摘取小信号，以及 AskUserQuestion / PermissionRequest 的展示信息。
 let rawToolInput = (payload["tool_input"] ?? payload["toolInput"]) as? [String: Any]
 if let input = rawToolInput {
@@ -121,6 +149,8 @@ if let input = rawToolInput {
     if toolLower.hasSuffix("update_plan") || toolLower == "todowrite" || toolLower == "taskupdate" {
         if (input["advance"] as? Bool) == true || input["done"] != nil { out["kind"] = "step" }
     }
+    // 计划的变化交给 App 记账：回合停下时计划没走完，就不报「完成啦」。
+    if let op = TurnSignals.planOp(tool: toolLower, input: input) { out["plan"] = op }
 
     // Claude 桌面版回合结束 wrap_up：提取提问、选项预览与小结（不阻塞、不走 expectReply）
     if agent == "claude" && event == "PreToolUse" && toolLower.hasPrefix("mcp__ccd_turn__") && toolLower.hasSuffix("wrap_up") {

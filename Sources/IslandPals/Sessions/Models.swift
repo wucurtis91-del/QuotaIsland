@@ -81,6 +81,14 @@ struct PalSession: Identifiable, Equatable {
     var turnAsk: String? = nil         // 回合结束 wrap_up 的提问（等你决定）
     var turnAskOptions: [String] = []  // wrap_up 的选项预览（仅展示，不可点）
     var turnAskNotified: String? = nil // 已弹过卡片的 turnAsk，避免重复发卡
+    /// AI 排的计划（各家的计划工具记账而来）。
+    var plan: PlanTrack? = nil
+    /// 计划自你上次发消息以来动过（旧的半截计划不算数）。
+    var planInTask: Bool = false
+    /// 这一回合调过桌面版的 wrap_up。
+    var wrappedUp: Bool = false
+    /// 回合停了但事没做完时的一句话（「后台还在跑」「停在 2/5 步，等你」），列表里替代动作文字；有新动作就清掉。
+    var statusNote: String? = nil
     var isDemo: Bool = false
     /// 卡片没带原会话时临时拼出来的占位会话（sessionId "default"），没有可定位的目标，只叫软件到前台。
     var isPlaceholder: Bool = false

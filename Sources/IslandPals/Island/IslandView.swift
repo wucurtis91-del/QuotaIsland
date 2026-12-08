@@ -1251,7 +1251,7 @@ struct PeekTasksView: View {
                     session: s,
                     activityLabel: (s.waiting && !(s.turnAsk ?? "").isEmpty)
                         ? L("等你决定", "Your call")
-                        : store.currentActivity(s, now: now, index: activeIndex).label,
+                        : (s.statusNote ?? store.currentActivity(s, now: now, index: activeIndex).label),
                     elapsedText: clockText(now.timeIntervalSince(s.startedAt)),
                     isFirstActive: activeIndex == 0
                 ),

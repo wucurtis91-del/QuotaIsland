@@ -14,6 +14,8 @@ final class SessionStore: ObservableObject {
     /// 点击跳转只激活了软件或失败时的轻量提示（约 3 秒后自动收起）。
     @Published private(set) var jumpNotice: JumpNotice?
 
+    /// 自你上次发消息以来已经报过完成的会话。系统再把它叫醒（后台通知、别的会话发来消息），回两句又停时不再报一次。
+    private var celebratedAt: [String: Date] = [:]
     private var requestQueue: [PendingRequest] = []
     private var queue: [Burst] = []
     private var tickTimer: Timer?
@@ -243,6 +245,11 @@ final class SessionStore: ObservableObject {
         switch event {
         case "UserPromptSubmit", "PreInvocation":
             let existed = sessions.contains { $0.key == key }
+            // 你发了新消息 = 新的一件事。系统自己叫醒它（autoWake）不算：那是上一件事的后续。
+            // Antigravity 没有 UserPromptSubmit，做完收起后再来的 PreInvocation 就是新的一件事。
+            let autoWake = (e["autoWake"] as? Bool) == true
+            let newTask = (event == "UserPromptSubmit" && !autoWake) || (event == "PreInvocation" && !existed)
+            if newTask { celebratedAt[key] = nil }
             ensure(key, agent, sid, e)
             if event == "UserPromptSubmit" || !existed {
                 update(key) {
@@ -251,10 +258,14 @@ final class SessionStore: ObservableObject {
                     $0.waiting = false
                     clearTurnAsk(&$0)
                     $0.lastEventAt = Date()
+                    $0.wrappedUp = false
+                    $0.statusNote = nil
+                    if newTask { $0.planInTask = false }
                 }
             } else {
                 update(key) {
                     $0.lastEventAt = Date()
+                    $0.statusNote = nil
                     if $0.waiting {
                         $0.waiting = false
                         clearTurnAsk(&$0)
@@ -280,6 +291,21 @@ final class SessionStore: ObservableObject {
             }
             let sess = ensure(key, agent, sid, e)
             let isWrapUp = isTurnWrapUp(tool)
+            // 计划记账：回合停下时据此判断「做完了」还是「只做完一个阶段」。
+            let planOp = e["plan"] as? [String: Any]
+            update(key) {
+                $0.statusNote = nil
+                if let planOp {
+                    var p = $0.plan ?? PlanTrack()
+                    p.apply(planOp)
+                    $0.plan = p
+                    $0.planInTask = true
+                }
+                if isWrapUp {
+                    $0.wrappedUp = true
+                    $0.plan?.completeAll()
+                }
+            }
             let incomingTurnAsk = (e["turnAsk"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let incomingTurnOpts = (e["turnAskOptions"] as? [String])?.filter { !$0.isEmpty } ?? []
             let act = Activity.forTool(tool ?? "")
@@ -360,12 +386,13 @@ final class SessionStore: ObservableObject {
         case "TaskCompleted":
             pop(key, .step)
         case "Stop":
-            finish(key, agent: agent, failed: false)
+            endTurn(key, agent: agent, e: e)
         case "StopFailure":
             finish(key, agent: agent, failed: true)
         case "SessionEnd":
             remove(key)
             removeFinished(key)
+            celebratedAt[key] = nil
         default:
             if expectReply, let reqId { onSendReply?(reqId, ["action": "passthrough"]) }
         }
@@ -536,6 +563,11 @@ final class SessionStore: ObservableObject {
             "burst": burst?.title ?? "-", "queued": queue.count, "finishedCards": finished.count,
         ]
         if let t = e["tool"] as? String { rec["tool"] = t }
+        if let n = s?.statusNote { rec["note"] = n }
+        if let p = s?.plan { rec["plan"] = "\(p.doneCount)/\(p.total)\(s?.planInTask == true ? "" : " old")" }
+        if s?.wrappedUp == true { rec["wrappedUp"] = true }
+        if celebratedAt[key] != nil { rec["celebrated"] = true }
+        for k in ["bgTasks", "wakeups", "stopReason", "planSteps", "lastTool", "autoWake"] { if let v = e[k] { rec[k] = "\(v)" } }
         guard let d = try? JSONSerialization.data(withJSONObject: rec, options: [.sortedKeys]),
               var line = String(data: d, encoding: .utf8) else { return }
         line += "\n"
@@ -558,7 +590,55 @@ final class SessionStore: ObservableObject {
         s.turnAskNotified = nil
     }
 
-    private func finish(_ key: String, agent: AgentKind, failed: Bool) {
+    /// 回合结束（Stop）：先看活是不是真干完了，再决定报「完成啦」、留在列表里，还是「停下等你」。
+    private func endTurn(_ key: String, agent: AgentKind, e: [String: Any]) {
+        guard let s = sessions.first(where: { $0.key == key }) else { return }
+        func count(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? 0 }
+        let stopReason = e["stopReason"] as? String
+        // Antigravity：这一回合最后停在「等你看计划 / 等你回答」上，是一个阶段完了，不是整件事完了。
+        if agent == .antigravity, let last = e["lastTool"] as? String,
+           last == "exit_plan_mode" || last == "ask_question",
+           (stopReason ?? "").uppercased() != "USER_CANCELED" {
+            setWaiting(key, agent, reason: last == "exit_plan_mode"
+                       ? L("等你看一下计划", "Waiting for plan review")
+                       : L("有个问题要你回答", "Needs your answer"))
+            return
+        }
+        var plan = s.planInTask ? s.plan : nil
+        if let steps = e["planSteps"] as? [String] { plan = PlanTrack(statuses: steps) }
+        let input = TurnEndInput(
+            backgroundTasks: count(e["bgTasks"]),
+            wakeups: count(e["wakeups"]),
+            stopReason: stopReason,
+            wrappedUp: s.wrappedUp,
+            plan: plan,
+            alreadyCelebrated: celebratedAt[key] != nil
+        )
+        switch input.verdict() {
+        case .celebrate:
+            finish(key, agent: agent, failed: false)
+        case .failed:
+            finish(key, agent: agent, failed: true)
+        case .quiet, .canceled:
+            finish(key, agent: agent, failed: false, announce: false)
+        case .background(let tasks, _):
+            let note = tasks > 0 ? L("后台还在跑", "Running in background") : L("待会儿会自己接着干", "Resumes on its own")
+            update(key) {
+                $0.statusNote = note
+                $0.activity = .subagent
+                $0.activityAt = Date()
+                $0.lastEventAt = Date()
+            }
+        case .stoppedMidPlan(let done, let total):
+            let note = L("停在 \(done)/\(total) 步，等你", "Paused at \(done)/\(total)")
+            let looking = SessionJumper.isAgentFrontmost(agent, session: s)
+            setWaiting(key, agent, reason: note, suppressBurst: looking)
+            update(key) { $0.statusNote = note }
+        }
+    }
+
+    /// announce = false：悄悄收起（留「已完成」卡片，不播完成动画、不响、不计入庆祝）。
+    private func finish(_ key: String, agent: AgentKind, failed: Bool, announce: Bool = true) {
         guard let s = sessions.first(where: { $0.key == key }) else { return }
         if !failed, let ask = s.turnAsk, !ask.isEmpty {
             let alreadyNotified = (s.turnAskNotified == ask)
@@ -604,6 +684,8 @@ final class SessionStore: ObservableObject {
             }
         }
         remove(key)
+        guard announce else { return }
+        if !failed { celebratedAt[key] = Date() }
         if failed {
             MascotDirector.shared.noteError(agent)
             enqueue(Burst(kind: .error, agent: agent, title: L("\(agent.displayName) 出错了", "\(agent.displayName) failed"), subtitle: L("「\(clip(title, 14))」停下来了", "“\(clip(title, 16))” stopped"), duration: 3.6, sourceSession: s))
@@ -650,7 +732,9 @@ final class SessionStore: ObservableObject {
         }
         if !pops.isEmpty { pops.removeAll { now.timeIntervalSince($0.start) > 1.6 } }
         let stale = sessions.filter {
-            let limit: TimeInterval = $0.isDemo ? demoStaleAfter : ($0.waiting ? waitingStaleAfter : staleAfter)
+            // 等你的、回合停了但后台还在跑的，都可能很久没有新事件，别当成没人管的旧卡片收掉
+            let limit: TimeInterval = $0.isDemo ? demoStaleAfter
+                : (($0.waiting || $0.statusNote != nil) ? waitingStaleAfter : staleAfter)
             return now.timeIntervalSince($0.lastEventAt) > limit
         }
         for s in stale { remove(s.key) }
@@ -679,6 +763,7 @@ final class SessionStore: ObservableObject {
         SessionJumper.cancelVerification()
         clearJumpNotice()
         sessions.removeAll(); finished.removeAll(); pops.removeAll(); queue.removeAll(); burst = nil
+        celebratedAt.removeAll()
     }
 
     private func enqueueBirthdayBurst() {
