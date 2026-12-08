@@ -21,21 +21,84 @@ struct HomingMotion {
     var fromContent: PalContent? = nil
     /// 是甩回去的：松手时的速度（pt/s），重算路线时沿用。
     var flingSpeed: CGFloat? = nil
+    /// settle 用：临界阻尼弹簧（critically damped spring）的角频率（1/s）和起步速度（pt/s）。
+    var omega: CGFloat = 0
+    var startVel: CGVector = .zero
+    /// settle 用：目标挪了重算路线之前已经走了多久。缩小、摆正、换姿势按从松手算起的总时间走，重算不重来。
+    var ageOffset: Double = 0
 
-    /// 放回岛上：不爬不跳，从手里那一帧（带着晃的角度）减速滑进自己的位子，同时缩到岛上的大小、摆正。
-    /// 离得越近越快（0.18–0.34 秒），手一松就像被轻轻放进去。
-    /// `speed`：朝岛甩回去的，按甩的速度飞进去（起步就是那个速度，越近越慢），最长 0.55 秒。
+    /// 放回岛上：不爬不跳，从手里那一帧（带着晃的角度）滑进自己的位子，同时缩到岛上的大小、摆正。
+    /// 走法是临界阻尼弹簧：轻轻放下的从静止慢慢起步、快到时软着陆；甩回去的起步就是甩的速度，越近越慢，不冲过头。
+    /// 中途目标挪了（面板收起、岛换位置）用 `retargeted` 接着走，位置和速度都连着，看不出重新起步。
+    static let settleOmega: CGFloat = 17
     static func settle(from f: PalFrame, target: CGPoint, targetCell: CGFloat, speed: CGFloat? = nil) -> HomingMotion {
-        let dist = hypot(target.x - f.pos.x, target.y - f.pos.y)
-        // 减速滑行（easeOut 是二次的）起步速度是平均速度的 2 倍：时长 = 2 × 距离 / 甩出速度，起步正好接上手里的速度
-        let duration = speed.map { min(0.55, max(0.2, Double(2 * dist / max($0, 1)))) }
-            ?? min(0.34, max(0.18, Double(dist / 900)))
-        var m = HomingMotion(agent: f.look.agent, kind: .settle, duration: duration,
+        let dx = target.x - f.pos.x, dy = target.y - f.pos.y
+        let dist = hypot(dx, dy)
+        var omega = settleOmega
+        var v0 = CGVector.zero
+        if let sp = speed, dist > 1 {
+            // 甩回去的：ω = 速度 / 距离 时正好是一条从甩的速度开始的指数减速，不冲过头；太近就封顶
+            omega = min(45, max(settleOmega, sp / dist))
+            let v = min(sp, omega * dist)
+            v0 = CGVector(dx: dx / dist * v, dy: dy / dist * v)
+        }
+        var m = HomingMotion(agent: f.look.agent, kind: .settle, duration: 0,
                              from: f.pos, fromCell: f.cell, target: target, targetCell: targetCell, v0: .zero)
         m.flingSpeed = speed
         m.fromRotation = f.rotation
         m.fromPivotTop = f.pivotTop
         m.fromContent = f.look.content
+        m.omega = omega
+        m.startVel = v0
+        m = m.withSettleDuration()
+        return m
+    }
+
+    /// 走了 `elapsed` 秒后目标换到 `target`：从这一刻的位置和速度接着走（同一根弹簧），姿势和大小按总时间继续。
+    func retargeted(elapsed: Double, target newTarget: CGPoint, targetCell newCell: CGFloat) -> HomingMotion {
+        let st = springState(at: CGFloat(elapsed))
+        var m = HomingMotion(agent: agent, kind: .settle, duration: 0, from: st.pos, fromCell: fromCell,
+                             target: newTarget, targetCell: newCell, v0: .zero)
+        m.flingSpeed = flingSpeed
+        m.fromRotation = fromRotation
+        m.fromPivotTop = fromPivotTop
+        m.fromContent = fromContent
+        m.omega = omega
+        m.startVel = st.vel
+        m.ageOffset = ageOffset + elapsed
+        return m.withSettleDuration()
+    }
+
+    /// 弹簧在 t 秒时的位置和速度：x(t) = 目标 + (c1 + c2·t)·e^(−ωt)，c1 = 起点 − 目标，c2 = v0 + ω·c1。
+    func springState(at t: CGFloat) -> (pos: CGPoint, vel: CGVector) {
+        let k = exp(-omega * t)
+        func axis(_ x0: CGFloat, _ x1: CGFloat, _ v: CGFloat) -> (CGFloat, CGFloat) {
+            let c1 = x0 - x1, c2 = v + omega * c1
+            return (x1 + (c1 + c2 * t) * k, (v - omega * c2 * t) * k)
+        }
+        let (x, vx) = axis(from.x, target.x, startVel.dx)
+        let (y, vy) = axis(from.y, target.y, startVel.dy)
+        return (CGPoint(x: x, y: y), CGVector(dx: vx, dy: vy))
+    }
+
+    /// 走到离位子不到半个点、几乎停下为止（最短 0.12 秒，最长 1.2 秒）。
+    private func withSettleDuration() -> HomingMotion {
+        var m = self
+        var t: CGFloat = 0
+        while t < 1.2 {
+            t += 1.0 / 240
+            let st = springState(at: t)
+            if t >= 0.12, hypot(st.pos.x - target.x, st.pos.y - target.y) < 0.5, hypot(st.vel.dx, st.vel.dy) < 20 { break }
+        }
+        m = HomingMotion(agent: agent, kind: .settle, duration: Double(t), from: from, fromCell: fromCell,
+                         target: target, targetCell: targetCell, v0: .zero)
+        m.flingSpeed = flingSpeed
+        m.fromRotation = fromRotation
+        m.fromPivotTop = fromPivotTop
+        m.fromContent = fromContent
+        m.omega = omega
+        m.startVel = startVel
+        m.ageOffset = ageOffset
         return m
     }
 
@@ -82,7 +145,9 @@ struct HomingMotion {
         let pos: CGPoint
         let content: PalContent
         var flipX = target.x < from.x - 1
-        let outlined = u < 0.94
+        let outlined = kind == .settle
+            ? (1 - (1 + omega * CGFloat(ageOffset + elapsed)) * exp(-omega * CGFloat(ageOffset + elapsed))) < 0.97
+            : u < 0.94
         var rotation: CGFloat = 0
         var pivotTop = false
 
@@ -111,10 +176,12 @@ struct HomingMotion {
             pos = b.pos
             content = StageSpriteCache.clipContent(for: agent, path: "stage.fall", elapsed: elapsed)?.content ?? .stand(eyeDX: 0, eyeDY: 0)
         case .settle:
-            let e = Ease.easeOut.apply(CGFloat(u))
-            pos = CGPoint(x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e)
+            pos = springState(at: CGFloat(elapsed)).pos
+            // 缩小、摆正、换姿势：按从松手算起的总时间走一条同样的弹簧曲线（0 → 1，起步慢、收尾软）
+            let w = omega * CGFloat(ageOffset + elapsed)
+            let e = min(1, 1 - (1 + w) * exp(-w))
             cell = fromCell + (targetCell - fromCell) * e
-            content = (u < 0.3 ? fromContent : nil) ?? .frozenStand
+            content = (e < 0.45 ? fromContent : nil) ?? .frozenStand
             flipX = false
             rotation = fromRotation * (1 - e)
             pivotTop = fromPivotTop

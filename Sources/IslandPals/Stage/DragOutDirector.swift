@@ -59,6 +59,10 @@ final class DragOutDirector {
     static let flingMinSpeed: CGFloat = 700
     /// 往上飞的角色碰到岛四周这么宽也算飞进去了。
     static let islandHitPad: CGFloat = 6
+    /// 点墙纸显示桌面时窗口滑走的动画大约这么长：这段时间里掉下来的角色不落在窗口上。
+    /// 过了这段，窗口都停在屏幕边上了（扫描 0.25 秒一次），掉到底边那条露出来的窗口上也照常站住，
+    /// 之后点一下它让窗口们回来，角色就踩着它一起回去。
+    static let windowSettleSeconds: Double = 0.55
     static let maxStaySeconds: Double = 300
     static let maxOut = 6
     /// 面板里那只小图的格子大小（PixelSprite px 2）。
@@ -381,13 +385,27 @@ final class DragOutDirector {
                 phys = PhysicsWorld(world!)
                 beh.ride(by: d)
             }
-            // 脚下的窗口是被系统挪走的（点桌面空白处让所有窗口让开等）：不跟，马上重扫，从原地掉下去
-            if pal.ride.consumeLeftBehind() { nextWorldScan = 0 }
+            // 脚下的窗口是被系统挪走的（点桌面空白处让所有窗口让开等）：不跟，这一帧就从原地掉下去。
+            // 接下来一小会儿不落在窗口上（别的窗口也正在往屏幕边滑，落上去又会卡一下），只落到屏幕底 / 程序坞
+            if pal.ride.consumeLeftBehind() {
+                pal.ignoreWindowsUntil = now + Self.windowSettleSeconds
+                let free = PhysicsWorld(size: phys.size, ledges: phys.ledges.filter { !$0.isWindowTop }, ceiling: ceiling)
+                if beh.reconcile(world: free).contains(.starsOff) {
+                    pal.fx.setStars(above: nil)
+                    pal.starsOn = false
+                }
+                pal.ride.reset()
+                nextWorldScan = 0
+                dragLog.notice("window under the pal moved by the system: drop in place")
+            }
 
             let wasHeld = beh.isHeld
             let island = islandPoint(for: pal, space: space)
             phys.ceiling = ceiling
-            let (raw, events) = beh.tick(now: now, dt: CGFloat(dt), pointer: ptr, world: phys,
+            let stepWorld = now < pal.ignoreWindowsUntil
+                ? PhysicsWorld(size: phys.size, ledges: phys.ledges.filter { !$0.isWindowTop }, ceiling: ceiling)
+                : phys
+            let (raw, events) = beh.tick(now: now, dt: CGFloat(dt), pointer: ptr, world: stepWorld,
                                          island: island, interactive: interactive || wasHeld)
             var exitedTop = false
             for e in events {
@@ -481,18 +499,24 @@ final class DragOutDirector {
             }
 
         case .homing(let motion, let start, let replans):
-            // 目标挪了（面板收起、岛换了位置）：从现在的位置重新算一段，最多重算 3 次
-            if replans < 3, now - pal.lastHomeCheck >= 0.1 {
+            // 目标挪了（面板收起、岛换了位置）：从现在的位置重新算一段，最多重算 3 次。
+            // 放回岛上的那一下（settle）每帧都看，换目标时位置、速度都接着走，最多换 8 次
+            let settling = motion.kind == .settle
+            if replans < (settling ? 8 : 3), settling || now - pal.lastHomeCheck >= 0.1 {
                 pal.lastHomeCheck = now
                 if let box = host?.dragOutHome(for: pal.key, agent: pal.agent), box.displayID == space.displayID {
                     let r = space.fromAppKit(box.rect)
                     let target = CGPoint(x: r.midX, y: r.maxY)
-                    if hypot(target.x - motion.target.x, target.y - motion.target.y) > 3 {
-                        let m2 = motion.kind == .settle
-                            ? HomingMotion.settle(from: pal.lastFrame, target: target, targetCell: box.cell,
-                                                  speed: motion.flingSpeed)
+                    if hypot(target.x - motion.target.x, target.y - motion.target.y) > (settling ? 0.5 : 3)
+                        || (settling && abs(box.cell - motion.targetCell) > 0.01) {
+                        let m2 = settling
+                            ? motion.retargeted(elapsed: now - start, target: target, targetCell: box.cell)
                             : HomingMotion.plan(agent: pal.agent, from: pal.lastFrame.pos, fromCell: pal.lastFrame.cell,
                                                 target: target, targetCell: box.cell)
+                        dragLog.notice("""
+                            home moved \(Int(motion.target.x)),\(Int(motion.target.y)) → \(Int(target.x)),\(Int(target.y)) \
+                            at +\(Int((now - start) * 1000))ms: \(settling ? "retarget" : "replan")
+                            """)
                         pal.phase = .homing(m2, start: now, replans: replans + 1)
                         return step(pal, now: now, dt: dt, ptr: ptr, interactive: interactive, space: space)
                     }
@@ -560,6 +584,12 @@ final class DragOutDirector {
             ? HomingMotion.settle(from: pal.lastFrame, target: target, targetCell: box.cell, speed: speed)
             : HomingMotion.plan(agent: pal.agent, from: b.body.pos, fromCell: b.cfg.cell,
                                 target: target, targetCell: box.cell)
+        if settle {
+            dragLog.notice("""
+                settle from \(Int(pal.lastFrame.pos.x)),\(Int(pal.lastFrame.pos.y)) to \(Int(target.x)),\(Int(target.y)) \
+                omega=\(Int(motion.omega)) \(Int(motion.duration * 1000))ms
+                """)
+        }
         pal.phase = .homing(motion, start: now, replans: 0)
     }
 
@@ -638,6 +668,8 @@ private final class FreePal {
     var thrownAt: Double?
     /// 在命中小窗上松了手（松手不经过每帧的 tick），下一帧补做松手判断。
     var releasePending = false
+    /// 脚下窗口被系统挪走后，到这个时刻之前不落在任何窗口上（见 windowSettleSeconds）。
+    var ignoreWindowsUntil: Double = -.infinity
     var lastFrame: PalFrame
     /// 拎起来那一刻的格子大小（见 Member.cell），头 0.18 秒从它长到舞台大小。
     var startCell: CGFloat = DragOutDirector.tileCell
@@ -655,5 +687,12 @@ private final class FreePal {
         self.phase = .live(behavior)
         self.bornAt = bornAt
         self.lastFrame = firstFrame
+    }
+}
+
+private extension Ledge {
+    var isWindowTop: Bool {
+        if case .windowTop = kind { return true }
+        return false
     }
 }

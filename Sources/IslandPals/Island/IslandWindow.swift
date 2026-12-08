@@ -1,6 +1,9 @@
 import AppKit
 import SwiftUI
 import Combine
+import os
+
+private let islandDragLog = Logger(subsystem: "IslandPals", category: "dragout")
 
 /// 透明、跨所有桌面与全屏空间的浮层面板。
 final class IslandPanel: NSPanel {
@@ -233,6 +236,15 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         }.store(in: &bag)
         Settings.shared.$followPointerDisplay.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.model.refresh(); self?.reposition() }
+        }.store(in: &bag)
+
+        // 拿着吉祥物回岛时面板开合的时刻记一笔（和 dragout 的松手、回家日志对时间）
+        model.$peek.removeDuplicates().dropFirst().sink { [weak self] v in
+            let carrying = self?.dragOut?.isCarrying ?? false
+            let buttons = NSEvent.pressedMouseButtons
+            if carrying || self?.dragOut != nil {
+                islandDragLog.notice("panel peek → \(v) carrying=\(carrying) buttons=\(buttons)")
+            }
         }.store(in: &bag)
 
         store.$sessions
@@ -832,12 +844,24 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         let f = panel.frame
         let local = CGPoint(x: p.x - f.minX, y: f.maxY - p.y)
         let pad: CGFloat = cur.mode == .compact ? 28 : 10
+        if cur.mode == .compact { lastCompactDropRect = cur.rect }
         if cur.rect.insetBy(dx: -pad, dy: -pad).contains(local) { return true }
         if let b = cur.bubble, b.insetBy(dx: -pad, dy: -pad).contains(local) { return true }
         if cur.mode == .compact, let ex = model.expandedLayout(store: store, monitor: MonitorHub.shared),
            ex.rect.insetBy(dx: -10, dy: -10).contains(local) { return true }
+        if cur.mode != .compact {
+            // 展开着：岛原来那截（药丸自己的位置）照样算；面板上沿到屏幕顶那一条也算（和悬停判定一样），
+            // 不然拿着它停在药丸上时面板一开反而「不在岛上」了，面板开了又关、松手也放不回去
+            if let c = lastCompactDropRect, c.insetBy(dx: -28, dy: -28).contains(local) { return true }
+            if !Settings.shared.placement.isCorner {
+                let z = cur.rect.insetBy(dx: -10, dy: -10)
+                if CGRect(x: z.minX, y: 0, width: z.width, height: z.maxY).contains(local) { return true }
+            }
+        }
         return false
     }
+    /// 最近一次收起时药丸的位置（面板局部坐标）：展开着的时候，放在药丸原来那里也算放回岛上。
+    private var lastCompactDropRect: CGRect?
 
     // MARK: 把吉祥物拖到屏幕上：从任务行的小格，或者直接从岛上那只（⌘ 点可多选）
 

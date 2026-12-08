@@ -11,6 +11,7 @@ import CoreGraphics
 //
 // 不跟的情况（角色从原地掉下去，不被带走）：窗口不是用户在拖、而是系统挪的 —— 刚在这个窗口外面按过鼠标
 // （「点按墙纸以显示桌面」会把所有窗口推到屏幕边上），或者窗口被挪出屏幕。以前这时角色会跟着窗口出屏、看着像消失了。
+// 反过来窗口往屏幕里回（显示桌面后再点一下，窗口们滑回原位）就跟：站在露出来那条边上的角色踩着它一帧一帧回去。
 
 enum WindowProbe {
     /// 某个窗口现在的矩形（CG 全局坐标：主屏左上原点，y 向下）。窗口已关、最小化或不在屏时返回 nil。
@@ -42,6 +43,12 @@ struct WindowRide {
 
     /// 最近一次在脚下这个窗口外面按着鼠标的时刻。
     private var lastOutsidePressAt = -Double.infinity
+    /// 最近一次按着鼠标（不管在哪）的时刻。点一下露在屏幕边上的窗口、窗口们滑回来，动画是松手之后才走的：
+    /// 这一秒里照样每帧读，角色一帧一帧踩着窗口回去，不会 0.2 秒后一下子瞬移过去。
+    private var lastPressAt = -Double.infinity
+    /// 正跟着往屏幕里回的窗口一起走：到这个时刻之前接着跟（每跟一帧往后延 `returnTail`）。
+    private var returningUntil = -Double.infinity
+    static let returnTail = 0.25
     /// 窗口挪了但这次没跟：调用方据此马上重扫一次世界，角色从原地掉下去，不用等下一次定时扫描。
     private(set) var leftBehind = false
 
@@ -55,6 +62,7 @@ struct WindowRide {
         windowID = nil
         rect = nil
         lastMoveAt = -.infinity
+        returningUntil = -.infinity
     }
 
     /// 每帧调。`ledge` 是角色脚下的平台（没站着传 nil），`world` 是这块平台所在的世界。
@@ -73,10 +81,12 @@ struct WindowRide {
             rect = world.windowFrames[id] ?? probe(id).map { space.fromCG($0) }
             lastProbeAt = -.infinity
         }
-        if mouseDown, let p = pointer, let r = rect, !r.insetBy(dx: -6, dy: -6).contains(p) {
-            lastOutsidePressAt = now
+        if mouseDown {
+            lastPressAt = now
+            if let p = pointer, let r = rect, !r.insetBy(dx: -6, dy: -6).contains(p) { lastOutsidePressAt = now }
         }
-        let hot = mouseDown || now - lastMoveAt < Self.activeAfterMove
+        // 刚按过鼠标（点墙纸显示桌面、点一下窗口让它们滑回来，动画往往在松手后才开始）：这一秒里也每帧读，不等 0.2 秒
+        let hot = mouseDown || now - lastMoveAt < Self.activeAfterMove || now - lastPressAt < Self.outsidePressWindow
         guard hot || now - lastProbeAt >= Self.idleProbeInterval else { return nil }
         lastProbeAt = now
         guard let fresh = probe(id).map({ space.fromCG($0) }) else { return nil }
@@ -94,12 +104,22 @@ struct WindowRide {
             let systemMove = mouseDown || now - lastOutsidePressAt < Self.outsidePressWindow
             let offscreen = fresh.minY < -1 || fresh.minY > bounds.maxY - 8
                 || fresh.intersection(bounds).width < fresh.width * 0.5
-            if systemMove || offscreen {
+            // 窗口正往屏幕里回（露出来的越来越多：显示桌面后窗口们滑回原位）：踩着它一帧一帧回去，不算被丢下。
+            // 回来的最后一小段窗口已经整个露出来了、还在减速挪，也接着跟到它停下
+            let comingBack = Self.visibleArea(fresh, in: bounds) > Self.visibleArea(old, in: bounds) + 1
+                || now < returningUntil
+            if (systemMove || offscreen), !comingBack {
                 leftBehind = true
                 return nil
             }
+            if comingBack { returningUntil = now + Self.returnTail }
         }
         return d
+    }
+
+    private static func visibleArea(_ r: CGRect, in bounds: CGRect) -> CGFloat {
+        let v = r.intersection(bounds)
+        return v.isNull ? 0 : v.width * v.height
     }
 
     /// 后台扫出来的世界可能比每帧读到的旧（扫描在拖动途中开始）：把里面这个窗口的平台挪到最新读到的位置，
