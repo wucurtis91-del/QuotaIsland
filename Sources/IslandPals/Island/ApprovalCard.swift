@@ -205,12 +205,12 @@ struct ApprovalCardBody: View {
     private var buttons: some View {
         PalGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
-                choiceButton(L("允许本次", "Allow Once"), emphasized: !risky) { submit(.allowOnce) }
+                choiceButton(L("允许本次", "Allow Once"), emphasized: !risky, shortcut: risky ? nil : "⌘↩") { submit(.allowOnce) }
                     .keyboardShortcut(risky ? nil : KeyboardShortcut(.return, modifiers: .command))
                 if request.alwaysAllowLabel != nil {
                     choiceButton(L("总是允许", "Always Allow"), emphasized: false) { submit(.allowAlways) }
                 }
-                choiceButton(L("拒绝", "Deny"), emphasized: risky) {
+                choiceButton(L("拒绝", "Deny"), emphasized: risky, shortcut: "⌘−") {
                     let t = denyNote.trimmingCharacters(in: .whitespacesAndNewlines)
                     submit(.deny(t.isEmpty ? nil : t))
                 }
@@ -235,11 +235,23 @@ struct ApprovalCardBody: View {
         return ProcessInfo.processInfo.systemUptime - appearedAt < 0.4
     }
 
-    private func choiceButton(_ title: String, emphasized: Bool, action: @escaping () -> Void) -> some View {
+    /// shortcut：按钮上一直标着快捷键，让人知道能按。面板没拿键盘时（鼠标不在卡片上）标得暗一些，
+    /// 那时按了会落到正在用的应用里，页脚会说「鼠标移到卡片上就能用快捷键」。提示里的「−」是减号键（U+2212 只为显示清楚）。
+    private func choiceButton(_ title: String, emphasized: Bool, shortcut: String? = nil,
+                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(emphasized ? Pal.title(12.5) : Pal.label(12.5))
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(emphasized ? Pal.title(12.5) : Pal.label(12.5))
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 11, weight: .regular))
+                        .opacity(panelIsKey ? 0.72 : 0.38)
+                        .animation(.easeOut(duration: 0.15), value: panelIsKey)
+                }
+            }
                 .foregroundStyle(emphasized ? Pal.ink : Pal.ink2)
+                .lineLimit(1)
                 .frame(maxWidth: .infinity)
                 .frame(height: ApprovalMetrics.buttonH)
                 .contentShape(Capsule())
@@ -248,13 +260,9 @@ struct ApprovalCardBody: View {
         .modifier(PalControlGlass(shape: Capsule(), selected: emphasized))
     }
 
-    /// 面板拿着键盘时才提示快捷键。高风险时没有 ⌘↩，只提 ⌘−。提示里的「−」是减号键（U+2212 只为显示清楚）。
+    /// 鼠标不在卡片上时（面板没拿键盘）告诉你快捷键怎么用；移上来以后按钮上的快捷键变亮，这句就收起。
     private var shortcutHint: String? {
-        guard panelIsKey else { return nil }
-        var parts: [String] = []
-        if !risky { parts.append(L("⌘↩ 允许本次", "⌘↩ Allow Once")) }
-        parts.append(L("⌘− 拒绝", "⌘− Deny"))
-        return parts.joined(separator: " · ")
+        panelIsKey ? nil : L("鼠标移到卡片上就能用快捷键", "Hover the card to use shortcuts")
     }
 
     private var footer: some View {
