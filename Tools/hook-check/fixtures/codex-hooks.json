@@ -1,0 +1,1 @@
+{"hooks": {"Stop": [{"hooks": [{"command": "python3 -I /x/realtime_sync.py --codex-hook stop", "timeout": 10, "type": "command"}]}], "UserPromptSubmit": [{"hooks": [{"command": "python3 -I /x/realtime_sync.py --codex-hook prompt", "timeout": 10, "type": "command"}]}]}}

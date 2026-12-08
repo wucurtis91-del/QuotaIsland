@@ -1,0 +1,176 @@
+import Foundation
+
+// 真钩子程序 ↔ App 的事件通道（EventServer）来回一趟：三家各自的允许 / 总是允许 / 拒绝 / 放行，
+// 以及钩子中途被取消时 App 能不能马上知道。跑在临时的家目录里（CFFIXED_USER_HOME），不碰正在运行的 App。
+
+let hookBin = CommandLine.arguments[1]
+var failures = 0
+func check(_ ok: Bool, _ name: String) {
+    print((ok ? "ok: " : "FAIL: ") + name)
+    if !ok { failures += 1 }
+}
+
+final class Box: @unchecked Sendable {
+    let lock = NSLock()
+    var events: [[String: Any]] = []
+    var expired: [String] = []
+    let sem = DispatchSemaphore(value: 0)
+    let expSem = DispatchSemaphore(value: 0)
+}
+let box = Box()
+let server = EventServer()
+server.onEvent = { e in box.lock.lock(); box.events.append(e); box.lock.unlock(); box.sem.signal() }
+server.onExpire = { id, _ in box.lock.lock(); box.expired.append(id); box.lock.unlock(); box.expSem.signal() }
+guard server.start() else { print("FAIL: server start"); exit(1) }
+
+func nextEvent(_ timeout: Double = 5) -> [String: Any]? {
+    guard box.sem.wait(timeout: .now() + timeout) == .success else { return nil }
+    box.lock.lock(); defer { box.lock.unlock() }
+    return box.events.removeFirst()
+}
+
+struct Run { let proc: Process; let out: Pipe }
+func startHook(_ args: [String], _ payload: [String: Any]) -> Run {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: hookBin)
+    p.arguments = args
+    p.environment = ProcessInfo.processInfo.environment
+    let inp = Pipe(), out = Pipe()
+    p.standardInput = inp; p.standardOutput = out; p.standardError = FileHandle.nullDevice
+    try! p.run()
+    inp.fileHandleForWriting.write(try! JSONSerialization.data(withJSONObject: payload))
+    try? inp.fileHandleForWriting.close()
+    return Run(proc: p, out: out)
+}
+func finish(_ r: Run) -> String {
+    let data = r.out.fileHandleForReading.readDataToEndOfFile()
+    r.proc.waitUntilExit()
+    return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+func json(_ s: String) -> [String: Any]? {
+    (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any]
+}
+func decision(_ s: String) -> [String: Any]? {
+    ((json(s)?["hookSpecificOutput"] as? [String: Any])?["decision"]) as? [String: Any]
+}
+
+// 一次完整的批准：起钩子 → 等 App 收到 → 回话 → 看钩子打印了什么
+func roundTrip(_ args: [String], _ payload: [String: Any], reply: [String: Any]?) -> (event: [String: Any]?, out: String) {
+    let r = startHook(args, payload)
+    let e = nextEvent()
+    if let id = e?["requestId"] as? String, let reply {
+        // 在主线程回话，跟 App 一样
+        let s = DispatchSemaphore(value: 0)
+        var ok = false
+        DispatchQueue.main.async { ok = server.sendReply(requestId: id, payload: reply); s.signal() }
+        s.wait()
+        if !ok { print("  (sendReply 没送到)") }
+    }
+    return (e, finish(r))
+}
+
+let bashInput: [String: Any] = ["command": "npm test", "description": "跑测试"]
+let claudePR: [String: Any] = ["session_id": "rt-claude", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+                               "tool_input": bashInput, "cwd": "/tmp/proj",
+                               "permission_suggestions": [["type": "addRules", "rules": [["toolName": "Bash", "ruleContent": "npm test:*"]],
+                                                           "behavior": "allow", "destination": "localSettings"]]]
+let claudeArgs = ["claude", "PermissionRequest", "--interactive"]
+
+DispatchQueue.global().async {
+    // Claude：允许本次
+    var t = roundTrip(claudeArgs, claudePR, reply: ["action": "allow"])
+    let ap = t.event?["approval"] as? [String: Any]
+    check(t.event?["expectReply"] as? Bool == true, "Claude：App 收到要回话的请求")
+    check(ap?["command"] as? String == "npm test" && ap?["description"] as? String == "跑测试" && ap?["cwd"] as? String == "/tmp/proj",
+          "Claude：带上了命令、说明、目录")
+    check((ap?["suggestions"] as? [Any])?.count == 1, "Claude：带上了权限建议")
+    check(decision(t.out)?["behavior"] as? String == "allow" && decision(t.out)?.count == 1, "Claude 允许本次 → behavior allow，别的不带")
+    check((json(t.out)?["hookSpecificOutput"] as? [String: Any])?["hookEventName"] as? String == "PermissionRequest", "Claude：hookEventName 对")
+
+    // Claude：总是允许（原样带回 updatedPermissions）
+    let upd: [String: Any] = ["type": "addRules", "rules": [["toolName": "Bash", "ruleContent": "npm test:*"]], "behavior": "allow", "destination": "localSettings"]
+    t = roundTrip(claudeArgs, claudePR, reply: ["action": "allowAlways", "updatedPermissions": [upd]])
+    let ups = decision(t.out)?["updatedPermissions"] as? [[String: Any]]
+    check(decision(t.out)?["behavior"] as? String == "allow" && ups?.first?["destination"] as? String == "localSettings", "Claude 总是允许 → 带回 updatedPermissions")
+
+    // Claude：拒绝并附话
+    t = roundTrip(claudeArgs, claudePR, reply: ["action": "deny", "message": "先别跑，改用 swift test"])
+    check(decision(t.out)?["behavior"] as? String == "deny" && (decision(t.out)?["message"] as? String ?? "").contains("改用 swift test"),
+          "Claude 拒绝 → behavior deny，附话带到")
+
+    // Claude：放行（交回终端）→ 什么都不打印
+    t = roundTrip(claudeArgs, claudePR, reply: ["action": "passthrough"])
+    check(t.out.isEmpty, "Claude 放行 → 不打印，交回它自己的对话框")
+
+    // Codex：只能 behavior + message
+    let codexPR: [String: Any] = ["session_id": "rt-codex", "hook_event_name": "PermissionRequest", "tool_name": "shell",
+                                  "tool_input": ["command": ["bash", "-lc", "swift build"], "workdir": "/tmp/p"], "cwd": "/tmp/p",
+                                  "turn_id": "1", "model": "x", "permission_mode": "default", "transcript_path": "/tmp/x"]
+    let codexArgs = ["codex", "PermissionRequest", "--interactive"]
+    t = roundTrip(codexArgs, codexPR, reply: ["action": "allowAlways", "updatedPermissions": [upd]])
+    check((t.event?["approval"] as? [String: Any])?["command"] as? String == "swift build", "Codex：bash -lc 数组拆成命令")
+    check(decision(t.out)?["behavior"] as? String == "allow" && decision(t.out)?.count == 1, "Codex 允许 → 只有 behavior，不带 updatedPermissions")
+    t = roundTrip(codexArgs, codexPR, reply: ["action": "deny", "message": "不要"])
+    let cd = decision(t.out)
+    check(cd?["behavior"] as? String == "deny" && cd?["message"] != nil && cd?.count == 2, "Codex 拒绝 → behavior + message，没有别的键")
+
+    // Codex 的 apply_patch：当补丁，不当命令
+    let patch = "*** Begin Patch\n*** Update File: a.swift\n@@\n-\trm -rf build\n+\tx\n*** End Patch"
+    var patchPR = codexPR; patchPR["tool_name"] = "apply_patch"; patchPR["tool_input"] = ["command": patch]
+    t = roundTrip(codexArgs, patchPR, reply: ["action": "passthrough"])
+    let pa = t.event?["approval"] as? [String: Any]
+    check(pa?["patch"] != nil && pa?["command"] == nil, "Codex apply_patch → 当补丁展示")
+    check(t.out.isEmpty, "Codex 放行 → 不打印")
+
+    // Antigravity：PreToolUse run_command
+    let agyPre: [String: Any] = ["conversationId": "rt-agy", "hookEventName": "PreToolUse", "cwd": "/tmp/a",
+                                 "toolCall": ["id": "1", "name": "run_command", "args": ["CommandLine": "npm run build", "Cwd": "/tmp/a"]]]
+    let agyArgs = ["antigravity", "PreToolUse", "--interactive"]
+    t = roundTrip(agyArgs, agyPre, reply: ["action": "allow"])
+    check((t.event?["approval"] as? [String: Any])?["command"] as? String == "npm run build", "Antigravity：读到 CommandLine")
+    check(t.out == #"{"decision":"allow"}"#, "Antigravity 允许 → {\"decision\":\"allow\"}")
+    t = roundTrip(agyArgs, agyPre, reply: ["action": "deny", "message": "换个命令"])
+    check(json(t.out)?["decision"] as? String == "deny" && (json(t.out)?["reason"] as? String ?? "").contains("换个命令"), "Antigravity 拒绝 → deny + reason")
+    t = roundTrip(agyArgs, agyPre, reply: ["action": "passthrough"])
+    check(t.out == "{}", "Antigravity 放行 → {}（交回它自己判断）")
+
+    // 超长命令：标记被截断
+    var longPre = agyPre
+    longPre["toolCall"] = ["id": "2", "name": "run_command", "args": ["CommandLine": "npm test " + String(repeating: "a", count: 4100) + " ; rm -r ~"]]
+    t = roundTrip(agyArgs, longPre, reply: ["action": "passthrough"])
+    check((t.event?["approval"] as? [String: Any])?["commandTruncated"] as? Bool == true, "超过 4000 字的命令 → commandTruncated")
+
+    // git push 只认真的在跑
+    var grepPre = agyPre
+    grepPre["toolCall"] = ["id": "3", "name": "run_command", "args": ["CommandLine": "grep -rn \"git push\" docs"]]
+    t = roundTrip(agyArgs, grepPre, reply: ["action": "passthrough"])
+    check(t.event?["kind"] == nil, "grep \"git push\" 不算 push")
+    var pushPre = agyPre
+    pushPre["toolCall"] = ["id": "4", "name": "run_command", "args": ["CommandLine": "cd x && git -C y push origin main"]]
+    t = roundTrip(agyArgs, pushPre, reply: ["action": "passthrough"])
+    check(t.event?["kind"] as? String == "push", "cd x && git -C y push → 算 push")
+
+    // 钩子被它那家 AI 取消（进程没了）：App 马上知道，之后的回话送不到
+    let r = startHook(claudeArgs, claudePR)
+    let e = nextEvent()
+    let id = e?["requestId"] as? String ?? ""
+    r.proc.terminate()
+    _ = finish(r)
+    let gotExpire = box.expSem.wait(timeout: .now() + 3) == .success
+    box.lock.lock(); let exp = box.expired; box.lock.unlock()
+    check(gotExpire && exp.contains(id), "钩子被取消 → App 在 3 秒内收到 onExpire")
+    let s = DispatchSemaphore(value: 0)
+    var late = true
+    DispatchQueue.main.async { late = server.sendReply(requestId: id, payload: ["action": "allow"]); s.signal() }
+    s.wait()
+    check(!late, "钩子没了之后再回话 → 返回 false（App 不会谎报「已允许」）")
+
+    // 不带 --interactive 的普通事件：不等回话、不打印
+    t = roundTrip(["claude", "PreToolUse"], ["session_id": "rt-claude", "tool_name": "Bash", "tool_input": bashInput], reply: nil)
+    check(t.event?["expectReply"] == nil && t.out.isEmpty, "普通事件：不等回话、不打印")
+
+    server.stop()
+    print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
+    exit(failures == 0 ? 0 : 1)
+}
+dispatchMain()

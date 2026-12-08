@@ -43,6 +43,19 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     private var hidePanelWork: DispatchWorkItem?
     private var presentPanelWork: DispatchWorkItem?
     private var lastPointerCheck = Date.distantPast
+    /// 面板为什么拿着键盘：鼠标移进批准卡片（.hover）还是在面板里点过（.click）。
+    private enum KeyReason { case none, hover, click }
+    private var keyReason: KeyReason = .none
+    /// 鼠标在这张批准卡片（request id）出现之后到过卡片外面：之后再移进来才算「要用这张卡」。
+    /// 卡片弹出来正好压在停着的鼠标下面时还没「上膛」，手一抖也不会拿键盘。
+    private var hoverArmedFor: String?
+    /// 鼠标进卡片后的停留检查：停够时间、移动够距离才拿键盘。
+    private var hoverDwellWork: DispatchWorkItem?
+    private var hoverEnteredAt: CFTimeInterval = 0
+    private var hoverLastPoint: CGPoint?
+    private var hoverTravel: CGFloat = 0
+    private static let hoverDwell: CFTimeInterval = 0.28
+    private static let hoverMinTravel: CGFloat = 4
 
     private var ourIslandActive: Bool {
         !store.visibleSessions.isEmpty || store.burst != nil || store.pendingRequest != nil
@@ -72,6 +85,96 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         if panel.ignoresMouseEvents != wantIgnore {
             panel.ignoresMouseEvents = wantIgnore
         }
+        let cardShown = current.mode == .reply && store.pendingRequest?.kind == .permission
+        syncApprovalKey(cardShown: cardShown, pointerInCard: cardShown && current.rect.contains(p),
+                        pointerMoved: local != nil, at: p)
+    }
+
+    /// 批准卡片的键盘：鼠标移进卡片才让面板拿键盘（⌘↩ / ⌘⌫ 才到得了卡片），移出去就还给原来在用的应用，
+    /// 免得你回去打字时按键被卡片吞掉、⌘⌫ 误拒绝。非激活面板拿键盘不会把 App 切到前台。
+    /// 要看得出是有意来用这张卡才拿：这张卡出现后鼠标先到过外面（上膛），再移进来、停够约 0.28 秒、
+    /// 一共移动了至少 4pt。卡片弹出来压在停着的鼠标下面、手一抖，都不会拿，你给别的应用按的 ⌘↩ 不会落到卡片上。
+    /// 在面板里点一下还是马上拿（AppKit 自己处理）。只管批准卡片；提问面板还是点了输入框才拿键盘、收起时交还。
+    private func syncApprovalKey(cardShown: Bool, pointerInCard: Bool, pointerMoved: Bool, at p: CGPoint) {
+        let req = store.pendingRequest
+        // 悬停拿到的键盘：排队换成了提问卡片、卡片没了、或鼠标已经出去了，都马上交还。
+        if panel.isKeyWindow, keyReason == .hover, req?.kind != .permission || !pointerInCard {
+            cancelHoverDwell()
+            if cardShown, !pointerInCard, let req { hoverArmedFor = req.id }
+            giveUpKey()
+            return
+        }
+        guard panel.allowKey, let req, req.kind == .permission else { cancelHoverDwell(); return }
+        if !pointerInCard {
+            cancelHoverDwell()
+            if cardShown { hoverArmedFor = req.id }
+        }
+        guard NSEvent.pressedMouseButtons == 0 else { return }   // 正在拖选文字或从别处拖东西过来：不动键盘
+        if pointerInCard {
+            guard pointerMoved, !panel.isKeyWindow, hoverArmedFor == req.id else { return }
+            if hoverLastPoint == nil {
+                // 刚移进来：开始计时，停够时间后再看一次
+                hoverEnteredAt = CACurrentMediaTime()
+                hoverLastPoint = p
+                hoverTravel = 0
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.hoverDwellWork = nil
+                    self.takeKeyIfHoverDwelled()
+                }
+                hoverDwellWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.hoverDwell, execute: work)
+            } else if let last = hoverLastPoint {
+                hoverTravel += hypot(p.x - last.x, p.y - last.y)
+                hoverLastPoint = p
+                // 计时已到、只是之前移得不够：够了就在这次移动时拿
+                if hoverDwellWork == nil { takeKeyIfHoverDwelled() }
+            }
+        } else if panel.isKeyWindow {
+            // 点进备注框正在写的，鼠标移开也别打断。
+            if keyReason == .click, panel.firstResponder is NSText { return }
+            giveUpKey()
+        }
+    }
+
+    private func cancelHoverDwell() {
+        hoverDwellWork?.cancel()
+        hoverDwellWork = nil
+        hoverLastPoint = nil
+        hoverTravel = 0
+    }
+
+    /// 停留检查到点：重新确认鼠标还在这张卡上、卡还是上膛的那张、停够了也移够了，才拿键盘。
+    private func takeKeyIfHoverDwelled() {
+        guard let req = store.pendingRequest, req.kind == .permission, hoverArmedFor == req.id,
+              panel.allowKey, !panel.isKeyWindow, NSEvent.pressedMouseButtons == 0,
+              CACurrentMediaTime() - hoverEnteredAt >= Self.hoverDwell - 0.01,
+              hoverTravel >= Self.hoverMinTravel else { return }
+        let cur = model.layout(store: store, monitor: MonitorHub.shared)
+        guard cur.mode == .reply, cur.rect.contains(mouseLocal()) else { cancelHoverDwell(); return }
+        cancelHoverDwell()
+        keyReason = .hover
+        panel.makeKey()
+        // 拿到键盘时 SwiftUI 可能顺手把焦点放进拒绝备注框：鼠标只是经过，不算要打字，焦点退回面板本身。
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.keyReason == .hover, self.panel.isKeyWindow,
+                  self.panel.firstResponder is NSText else { return }
+            self.panel.makeFirstResponder(nil)
+        }
+    }
+
+    /// 真正交出键盘。resignKey() 只是 AppKit 的通知回调，直接调它什么都不会变；
+    /// 非激活面板要先 orderOut 再立刻 orderFrontRegardless，窗口服务器才把键盘还给前台应用。
+    /// 两步在同一轮里做完，面板一直常驻（隐藏态本来就是全透明），岛上看不到闪动。
+    private func giveUpKey() {
+        keyReason = .none
+        guard panel.isKeyWindow else { return }
+        panel.makeFirstResponder(nil)
+        let allow = panel.allowKey
+        panel.allowKey = false   // 放回来时不能又变成键盘窗口
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
+        panel.allowKey = allow
     }
 
     init(store: SessionStore, model: IslandModel) {
@@ -262,6 +365,8 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
 
         let wantsKey = store.pendingRequest != nil
         if panel.allowKey != wantsKey { panel.allowKey = wantsKey }
+        // 卡片 / 提问面板收起了：面板还拿着键盘的话真正交出去，后面打的字才回到原来的应用。
+        if !wantsKey { giveUpKey() }
         if model.pinned || store.burst != nil || store.pendingRequest != nil || !Settings.shared.hoverPeek {
             cancelHoverTimers()
         }
@@ -283,7 +388,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             presentPanelWork?.cancel()
             presentPanelWork = nil
             if model.presented { model.presented = false }
-            if panel.isKeyWindow { panel.resignKey() }
+            giveUpKey()
         }
     }
 
@@ -574,6 +679,8 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     private func handleLocalMouseEvent(_ event: NSEvent) -> NSEvent? {
         if handleTileMouseEvent(event) { return nil }
         if event.type == .leftMouseDown {
+            // 在面板里点过：AppKit 会让面板拿键盘，记成「点的」，鼠标移开时正在写的备注不被打断。
+            if event.window === panel, panel.allowKey { keyReason = .click }
             if event.window === panel, Settings.shared.mouseInteractionEnabled {
                 let p = event.locationInWindow
                 let local = CGPoint(x: p.x, y: panel.frame.height - p.y)

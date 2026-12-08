@@ -187,4 +187,42 @@ struct PendingRequest: Identifiable, Equatable {
     let createdAt: Date
     /// 发请求时的会话快照：会话已被移出列表时，「跳回原会话」仍有路由线索可用。
     var session: PalSession? = nil
+    /// 审批详情（完整命令、目录、改动片段等），只有审批请求有。
+    var approval: ApprovalDetail? = nil
+    /// 子代理（Task、后台工作流）发来的请求：主线程回合结束不代表它已经处理掉了。
+    var subagentId: String? = nil
+    /// 允许之后才算数的小动画（Antigravity 的 git push / commit 在批准前就报上来了）。
+    var onAllowKind: String? = nil
+}
+
+/// 审批卡片上要给你看的东西。都来自钩子当场传来的工具参数，只在内存里。
+struct ApprovalDetail: Equatable {
+    var command: String?
+    var description: String?
+    var cwd: String?
+    var path: String?
+    var oldText: String?
+    var newText: String?
+    var editCount: Int?
+    var patch: String?
+    var url: String?
+    var args: String?
+    /// Claude Code 给的「以后都允许」建议（原样带回 updatedPermissions）。
+    var suggestions: [PermissionSuggestion] = []
+    /// 高风险时的一句话原因（比如「会强制删除文件」）；nil 表示没看出风险。
+    var risk: String?
+    /// Antigravity 的「总是允许」记在 QuotaIsland 自己这里：这条命令的前缀。
+    var agyAllowPrefix: String?
+    /// 命令太长，钩子只带来了前面一部分：这种不自动放行、不给「总是允许」。
+    var truncated: Bool = false
+
+    var isEmpty: Bool {
+        command == nil && path == nil && patch == nil && url == nil && args == nil && description == nil
+    }
+}
+
+/// Claude Code 的一条权限建议（PermissionUpdate）。raw 是原始 JSON，回写时原样带回。
+struct PermissionSuggestion: Equatable {
+    let label: String
+    let raw: Data
 }

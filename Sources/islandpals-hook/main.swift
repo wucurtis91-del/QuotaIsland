@@ -56,7 +56,9 @@ var out: [String: Any] = ["v": 1, "token": token, "agent": agent, "event": event
                           "ts": Date().timeIntervalSince1970]
 out["session"] = str("session_id", "sessionId", "conversationId", "conversation_id",
                      "cascadeId", "thread_id", "threadId") ?? "default"
-let toolName = str("tool_name", "toolName")
+// Antigravity 的 PreToolUse 把工具放在 toolCall { name, args } 里。
+let agyToolCall = payload["toolCall"] as? [String: Any]
+let toolName = str("tool_name", "toolName") ?? (agyToolCall?["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 if let t = toolName { out["tool"] = t }
 // 子代理（Task、后台工作流）里触发的钩子带 agent_id；主线程没有。App 靠它区分「主线程在等你」和「后台还在跑」。
 if let v = str("agent_id", "agentId") { out["subagentId"] = v }
@@ -133,13 +135,16 @@ if event == "Stop" {
 }
 
 // 工具输入：摘取小信号，以及 AskUserQuestion / PermissionRequest 的展示信息。
-let rawToolInput = (payload["tool_input"] ?? payload["toolInput"]) as? [String: Any]
+let rawToolInput = (payload["tool_input"] ?? payload["toolInput"] ?? agyToolCall?["args"]) as? [String: Any]
 if let input = rawToolInput {
-    var cmd = input["command"] as? String ?? ""
+    var cmd = (input["command"] as? String) ?? (input["CommandLine"] as? String) ?? ""
     if cmd.isEmpty, let arr = input["command"] as? [String] { cmd = arr.joined(separator: " ") }
-    let c = cmd.lowercased()
-    if c.contains("git push") { out["kind"] = "push" }
-    else if c.contains("git commit") { out["kind"] = "commit" }
+    // 只认真正在跑的 git push / commit（某一段命令的开头），不认 grep "git push" 这种只是提到的
+    func runsGit(_ sub: String) -> Bool {
+        cmd.range(of: #"(^|[;&|(\n])\s*git(\s+-[cC]\s+\S+|\s+--\S+)*\s+"# + sub + #"\b"#, options: .regularExpression) != nil
+    }
+    if runsGit("push") { out["kind"] = "push" }
+    else if runsGit("commit") { out["kind"] = "commit" }
     if !cmd.isEmpty { out["summary"] = "\(toolName ?? "Command"): \(oneLine(cmd, 110))" }
     else if let fp = (input["file_path"] ?? input["path"]) as? String, !fp.isEmpty {
         out["summary"] = "\(toolName ?? "File"): \((fp as NSString).lastPathComponent)"
@@ -226,67 +231,167 @@ if let input = rawToolInput {
     }
 }
 
+// 审批详情：只在要你批准的那一刻带上，交给岛上的批准卡片展示（只走本机私有 socket，不落盘）。
+//   Claude Code / Codex：PermissionRequest；Antigravity：带 --interactive 的 PreToolUse（只装在 run_command 上）。
+func clip(_ s: String, _ n: Int) -> String {
+    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    return t.count > n ? String(t.prefix(n)) + "…" : t
+}
+let isApprovalEvent = event == "PermissionRequest" || (agent == "antigravity" && event == "PreToolUse" && interactiveFlag)
+if isApprovalEvent {
+    var d: [String: Any] = [:]
+    let input = rawToolInput ?? [:]
+    // 命令：字符串、数组（Codex 常见 ["bash", "-lc", "脚本"]），或 Antigravity 的 CommandLine
+    var command = (input["command"] as? String) ?? (input["CommandLine"] as? String) ?? (input["cmd"] as? String) ?? ""
+    if command.isEmpty, let arr = input["command"] as? [String] {
+        if arr.count >= 3, ["bash", "sh", "zsh", "/bin/bash", "/bin/sh", "/bin/zsh"].contains(arr[0]),
+           arr[1].hasPrefix("-"), arr[1].contains("c") {
+            command = arr[2...].joined(separator: " ")
+        } else {
+            command = arr.joined(separator: " ")
+        }
+    }
+    // Codex 的 apply_patch 把补丁放在 command 里：当补丁展示，不当命令
+    let looksLikePatch = command.hasPrefix("*** Begin Patch") || (toolName ?? "").lowercased() == "apply_patch"
+    if !command.isEmpty, looksLikePatch {
+        d["patch"] = clip(command, 2400)
+    } else if !command.isEmpty {
+        d["command"] = clip(command, 4000)
+        // 太长被截断了：App 不会自动放行，也不给「总是允许」
+        if command.trimmingCharacters(in: .whitespacesAndNewlines).count > 4000 { d["commandTruncated"] = true }
+    }
+    for k in ["description", "justification", "reason", "Description", "Explanation"] {
+        if let v = input[k] as? String, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            d["description"] = clip(v, 240); break
+        }
+    }
+    for k in ["workdir", "cwd", "Cwd", "working_directory"] {
+        if let v = input[k] as? String, !v.isEmpty { d["cwd"] = v; break }
+    }
+    if d["cwd"] == nil, let c = str("cwd") { d["cwd"] = c }
+    for k in ["file_path", "path", "notebook_path", "TargetFile", "AbsolutePath"] {
+        if let v = input[k] as? String, !v.isEmpty { d["path"] = v; break }
+    }
+    if let v = input["old_string"] as? String { d["oldText"] = clip(v, 1200) }
+    if let v = input["new_string"] as? String { d["newText"] = clip(v, 1200) }
+    if d["newText"] == nil, let v = (input["content"] ?? input["CodeContent"]) as? String { d["newText"] = clip(v, 1200) }
+    if d["oldText"] == nil, let edits = input["edits"] as? [[String: Any]], let first = edits.first {
+        if let v = first["old_string"] as? String { d["oldText"] = clip(v, 1200) }
+        if let v = first["new_string"] as? String { d["newText"] = clip(v, 1200) }
+        if edits.count > 1 { d["editCount"] = edits.count }
+    }
+    // Codex 的 apply_patch：补丁正文可能是 input / patch 字段，也可能 tool_input 本身就是字符串
+    if d["patch"] != nil {
+        // 上面已经从 command 里拿到补丁了
+    } else if let v = (input["patch"] ?? input["input"]) as? String, v.contains("***") || v.contains("@@") {
+        d["patch"] = clip(v, 2400)
+    } else if let raw = (payload["tool_input"] ?? payload["toolInput"]) as? String, !raw.isEmpty {
+        if raw.contains("*** Begin Patch") || raw.contains("@@") { d["patch"] = clip(raw, 2400) }
+        else if d["command"] == nil {
+            d["command"] = clip(raw, 4000)
+            if raw.trimmingCharacters(in: .whitespacesAndNewlines).count > 4000 { d["commandTruncated"] = true }
+        }
+    }
+    if let v = input["url"] as? String, !v.isEmpty { d["url"] = clip(v, 400) }
+    // 别的工具（MCP 等）：把参数压成一行 JSON 给你看
+    if d["command"] == nil && d["path"] == nil && d["patch"] == nil && d["url"] == nil && !input.isEmpty,
+       let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]),
+       let text = String(data: data, encoding: .utf8) {
+        d["args"] = clip(text, 600)
+    }
+    // Claude Code 给的「以后都允许」建议（PermissionUpdate 对象），原样带回去用在 updatedPermissions 里
+    if agent == "claude", let sugg = (payload["permission_suggestions"] ?? payload["permissionSuggestions"]) as? [[String: Any]],
+       !sugg.isEmpty {
+        d["suggestions"] = Array(sugg.prefix(3))
+    }
+    if let m = str("permission_mode") { d["permissionMode"] = m }
+    if !d.isEmpty { out["approval"] = d }
+}
+
 // 避免 PreToolUse 的 "" 通配符和 AskUserQuestion 专用钩子重复触发两次
 let toolLower = (toolName ?? "").lowercased()
 if agent == "claude" && event == "PreToolUse" && toolLower == "askuserquestion" && !interactiveFlag {
     exit(0)
 }
 
-// 决定是否启用跨桌面同步快捷回复通道（仅 Claude Code 的交互钩子）
-let isClaudeInteractive = agent == "claude" && interactiveFlag && (
-    event == "PermissionRequest" ||
-    event == "Elicitation" ||
-    (event == "PreToolUse" && toolLower == "askuserquestion")
+func emit(_ obj: [String: Any]) {
+    if let data = try? JSONSerialization.data(withJSONObject: obj),
+       let json = String(data: data, encoding: .utf8) {
+        print(json)
+    }
+}
+
+// 要等你在岛上回复的钩子（装的时候带 --interactive，超时 300 秒）：
+//   Claude Code：PermissionRequest、Elicitation、AskUserQuestion
+//   Codex：PermissionRequest
+//   Antigravity：PreToolUse（run_command）
+let isInteractive = interactiveFlag && (
+    (agent == "claude" && (event == "PermissionRequest" || event == "Elicitation"
+                           || (event == "PreToolUse" && toolLower == "askuserquestion")))
+    || (agent == "codex" && event == "PermissionRequest")
+    || (agent == "antigravity" && event == "PreToolUse")
 )
 
-if isClaudeInteractive {
+if isInteractive {
     out["expectReply"] = true
     out["requestId"] = UUID().uuidString
-    if let resp = PalsWire.sendAndWait(out, timeoutSec: 270),
-       let action = resp["action"] as? String,
-       action != "passthrough" {
-        if event == "PermissionRequest" {
-            let allow = action == "allow"
-            var decision: [String: Any] = ["behavior": allow ? "allow" : "deny"]
-            if !allow { decision["message"] = "用户在 QuotaIsland 灵动岛拒绝了该操作" }
-            let hookOut: [String: Any] = [
+    let resp = PalsWire.sendAndWait(out, timeoutSec: 270)
+    let action = (resp?["action"] as? String) ?? "passthrough"
+    let message = (resp?["message"] as? String).flatMap {
+        let t = $0.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? nil : t
+    }
+
+    if agent == "antigravity" {
+        // Antigravity：{"decision": "allow" | "deny", "reason": …}；没回答就输出空对象，交回它自己的规则处理。
+        switch action {
+        case "allow", "allowAlways":
+            emit(["decision": "allow"])
+        case "deny":
+            emit(["decision": "deny", "reason": message.map { "用户在 QuotaIsland 灵动岛拒绝了这条命令：\($0)" }
+                    ?? "用户在 QuotaIsland 灵动岛拒绝了这条命令"])
+        default:
+            emit([:])
+        }
+        exit(0)
+    }
+
+    if event == "PermissionRequest", action == "allow" || action == "allowAlways" || action == "deny" {
+        let allow = action != "deny"
+        var decision: [String: Any] = ["behavior": allow ? "allow" : "deny"]
+        if !allow {
+            decision["message"] = message.map { "用户在 QuotaIsland 灵动岛拒绝了这个操作，并说：\($0)" }
+                ?? "用户在 QuotaIsland 灵动岛拒绝了这个操作"
+        }
+        // 「总是允许」只有 Claude Code 支持（Codex 带上 updatedPermissions 会直接判失败）。
+        if allow, action == "allowAlways", agent == "claude",
+           let perms = resp?["updatedPermissions"] as? [[String: Any]], !perms.isEmpty {
+            decision["updatedPermissions"] = perms
+        }
+        emit(["hookSpecificOutput": ["hookEventName": "PermissionRequest", "decision": decision]])
+        exit(0)
+    }
+
+    if agent == "claude", event == "PreToolUse", toolLower == "askuserquestion", action == "answer", let resp {
+        let answer = (resp["answer"] as? String) ?? ""
+        let answersMap = resp["answers"] as? [String: Any]
+        if !answer.isEmpty || (answersMap?.isEmpty == false) {
+            let summaryText: String
+            if let map = answersMap, !map.isEmpty {
+                let parts = map.map { k, v -> String in
+                    if let arr = v as? [String] { return "\(k) → \(arr.joined(separator: "、"))" }
+                    return "\(k) → \(v)"
+                }
+                summaryText = parts.joined(separator: "；")
+            } else {
+                summaryText = answer
+            }
+            emit([
                 "hookSpecificOutput": [
-                    "hookEventName": "PermissionRequest",
-                    "decision": decision
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "用户已在 QuotaIsland 跨桌面小窗直接完成回答：\(summaryText)。请直接采纳这些回答继续推进，不要重复提问。"
                 ]
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: hookOut),
-               let json = String(data: data, encoding: .utf8) {
-                print(json)
-            }
-            exit(0)
-        } else if event == "PreToolUse" && toolLower == "askuserquestion" {
-            let answer = (resp["answer"] as? String) ?? ""
-            let answersMap = resp["answers"] as? [String: Any]
-            if !answer.isEmpty || (answersMap?.isEmpty == false) {
-                let summaryText: String
-                if let map = answersMap, !map.isEmpty {
-                    let parts = map.map { k, v -> String in
-                        if let arr = v as? [String] { return "\(k) → \(arr.joined(separator: "、"))" }
-                        return "\(k) → \(v)"
-                    }
-                    summaryText = parts.joined(separator: "；")
-                } else {
-                    summaryText = answer
-                }
-                let hookOut: [String: Any] = [
-                    "hookSpecificOutput": [
-                        "hookEventName": "PreToolUse",
-                        "permissionDecision": "deny",
-                        "permissionDecisionReason": "用户已在 QuotaIsland 跨桌面小窗直接完成回答：\(summaryText)。请直接采纳这些回答继续推进，不要重复提问。"
-                    ]
-                ]
-                if let data = try? JSONSerialization.data(withJSONObject: hookOut),
-                   let json = String(data: data, encoding: .utf8) {
-                    print(json)
-                }
-                exit(0)
-            }
+            ])
         }
     }
     exit(0)

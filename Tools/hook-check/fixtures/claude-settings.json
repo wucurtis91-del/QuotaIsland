@@ -1,0 +1,23 @@
+{
+    "permissions": {"allow": ["Bash(ls:*)"], "deny": []},
+    "model": "opus",
+    "env": {"GREETING": "你好\t\"world\"", "CTRL": "\u0001", "EMOJI": "😀", "SLASH": "a\/b"},
+    "hooks": {
+        "Stop": [
+            {"matcher": "", "hooks": [
+                {"type": "command", "command": "afplay /System/Library/Sounds/Glass.aiff"},
+                {"type": "command", "command": "/Users/old/Apps/IslandPals.app/Contents/MacOS/islandpals-hook claude", "timeout": 5}
+            ]}
+        ],
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 sync.py", "timeout": 10}]}],
+        "PostToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "fmt.sh"}]}, "weird-string-group", {"matcher": "x"}],
+        "Notification": [],
+        "PreToolUse": [
+            {"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "/Users/old/Apps/IslandPals.app/Contents/MacOS/islandpals-hook claude --interactive", "timeout": 120}]},
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "guard.sh", "timeout": 30}]}
+        ],
+        "CustomThing": {"not": "an array"}
+    },
+    "numbers": [1, 1.5, 1.0, 0.25, 100000000000000000000],
+    "statusLine": {"type": "command", "command": "~/bin/status.sh", "padding": 0}
+}

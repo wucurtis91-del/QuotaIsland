@@ -10,7 +10,12 @@ final class SessionStore: ObservableObject {
     @Published private(set) var burst: Burst?
     @Published private(set) var pops: [Pop] = []
     /// 当前需要用户在小窗里回复的 Grill / 选择 / 权限确认请求。
-    @Published private(set) var pendingRequest: PendingRequest?
+    @Published private(set) var pendingRequest: PendingRequest? {
+        didSet { if oldValue?.id != pendingRequest?.id { pendingShownAt = Date() } }
+    }
+    /// 当前这张卡片是什么时候换上来的：刚换上来的 0.4 秒内不接受点击和快捷键，免得给上一张的一下点到了这一张。
+    private var pendingShownAt = Date.distantPast
+    private var cardJustSwapped: Bool { Date().timeIntervalSince(pendingShownAt) < 0.4 }
     /// 点击跳转只激活了软件或失败时的轻量提示（约 3 秒后自动收起）。
     @Published private(set) var jumpNotice: JumpNotice?
 
@@ -25,7 +30,8 @@ final class SessionStore: ObservableObject {
     let settings = Settings.shared
     var titleLookup: ((AgentKind, String) -> String?)?
     /// 回写给 EventServer（requestId, responsePayload）。
-    var onSendReply: ((String, [String: Any]) -> Void)?
+    /// 把回答写回等着的钩子；返回 false 表示钩子已经不在了（那家 AI 自己处理掉了，或者超时），没送到。
+    var onSendReply: ((String, [String: Any]) -> Bool)?
     /// 任务完成庆祝回调（供出走导演触发周边庆祝出走）。
     var onTaskCelebrated: ((AgentKind) -> Void)?
     /// 演示用「立刻出岛」：命令行 `islandpals-hook demo outing-perimeter|outing-fullscreen` 也走这里（true = 满屏）。
@@ -167,37 +173,170 @@ final class SessionStore: ObservableObject {
     }
 
     func submitQuickReply(answer: String, allow: Bool = true, answersMap: [String: Any]? = nil) {
-        guard let req = pendingRequest else { return }
-        if req.canReplyDirectly {
-            var payload: [String: Any]
-            switch req.kind {
-            case .permission:
-                payload = ["action": allow ? "allow" : "deny", "answer": answer]
-            case .question, .elicitation:
-                payload = ["action": "answer", "answer": answer]
-                if let answersMap, !answersMap.isEmpty { payload["answers"] = answersMap }
-            }
-            onSendReply?(req.id, payload)
+        guard let req = pendingRequest, !cardJustSwapped else { return }
+        if req.kind == .permission {
+            submitApproval(allow ? .allowOnce : .deny(nil), for: req.id)
+            return
         }
+        if req.canReplyDirectly {
+            var payload: [String: Any] = ["action": "answer", "answer": answer]
+            if let answersMap, !answersMap.isEmpty { payload["answers"] = answersMap }
+            guard reply(req.id, payload) == true else { notDelivered(req); return }
+        }
+        finishRequest(req, sentTitle: L("已发送回复", "Reply Sent"), subtitle: answer)
+    }
+
+    /// 岛上批准的三种回答。
+    enum ApprovalChoice: Equatable {
+        case allowOnce
+        case allowAlways
+        case deny(String?)
+    }
+
+    /// - Parameter id: 点的是哪一张卡片。卡片在你点下去之前被换掉了（上一张自己收了），就不作数。
+    func submitApproval(_ choice: ApprovalChoice, for id: String? = nil) {
+        guard let req = pendingRequest, req.kind == .permission, !cardJustSwapped else { return }
+        if let id, id != req.id { return }
+        var payload: [String: Any]
+        let sentTitle: String
+        var subtitle = req.title
+        switch choice {
+        case .allowOnce:
+            payload = ["action": "allow"]
+            sentTitle = L("已允许", "Allowed")
+        case .allowAlways:
+            payload = ["action": "allow"]
+            if req.agent == .claude, let s = req.approval?.suggestions.first,
+               let obj = try? JSONSerialization.jsonObject(with: s.raw) {
+                payload = ["action": "allowAlways", "updatedPermissions": [obj]]
+                subtitle = s.label
+            } else if req.agent == .antigravity, let p = req.approval?.agyAllowPrefix {
+                subtitle = p
+            }
+            sentTitle = L("已设为总是允许", "Always Allowed")
+        case .deny(let msg):
+            payload = ["action": "deny"]
+            let m = (msg ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !m.isEmpty { payload["message"] = m; subtitle = m }
+            sentTitle = L("已拒绝", "Denied")
+        }
+        if req.canReplyDirectly {
+            // 钩子已经不在了：这次点击没有作用，别报「已允许」，也别记「总是允许」
+            guard reply(req.id, payload) == true else { notDelivered(req); return }
+            if choice == .allowAlways, req.agent == .antigravity, let p = req.approval?.agyAllowPrefix {
+                Approvals.rememberAgyAllow(p)
+            }
+        }
+        if choice == .allowOnce || choice == .allowAlways, let k = req.onAllowKind,
+           let sess = sessions.first(where: { $0.key == req.sessionKey }) {
+            fireToolKind(k, key: req.sessionKey, agent: req.agent, session: sess)
+        }
+        finishRequest(req, sentTitle: sentTitle, subtitle: subtitle)
+    }
+
+    /// 回话给等着的钩子；返回有没有送到。
+    @discardableResult
+    private func reply(_ id: String, _ payload: [String: Any]) -> Bool {
+        onSendReply?(id, payload) ?? false
+    }
+
+    /// 点了，但等着的钩子已经不在了（在终端里处理掉了，或者等太久超时）：收起卡片，说一声。
+    private func notDelivered(_ req: PendingRequest) {
+        advancePendingRequest()
+        enqueue(Burst(kind: .done, agent: req.agent, title: L("这个请求已经结束了", "Request already closed"),
+                      subtitle: L("已经在别处处理，或者等太久超时了", "Handled elsewhere or timed out"), duration: 2.4,
+                      sourceSession: sessions.first(where: { $0.key == req.sessionKey }) ?? req.session))
+    }
+
+    /// 等着回答的钩子不在了（那家 AI 在终端或它自己的窗口里处理掉了，或超时）：把对应的卡片收起来，不发任何东西。
+    /// - Parameter hungUp: true 表示钩子进程没了（那家 AI 在终端或自己的窗口里处理掉了）；false 表示等太久超时（它自己的对话框还开着）。
+    func requestExpired(_ id: String, hungUp: Bool = true) {
+        let req = pendingRequest?.id == id ? pendingRequest : requestQueue.first { $0.id == id }
+        if pendingRequest?.id == id {
+            advancePendingRequest()
+        } else {
+            requestQueue.removeAll { $0.id == id }
+        }
+        // 已经在别处处理掉了：这个会话不再「等你」（除非它还有别的请求在排队）
+        if hungUp, let key = req?.sessionKey, pendingRequest?.sessionKey != key, !requestQueue.contains(where: { $0.sessionKey == key }) {
+            update(key) {
+                guard $0.waiting else { return }
+                $0.waiting = false
+                $0.activity = .thinking
+                $0.activityAt = Date()
+                $0.lastEventAt = Date()
+            }
+        }
+    }
+
+    /// git push / commit / 计划打勾这些小动画。
+    private func fireToolKind(_ kind: String?, key: String, agent: AgentKind, session sess: PalSession) {
+        if kind == "push" { enqueue(Burst(kind: .push, agent: agent, title: L("代码推上去了", "Pushed to remote"), subtitle: "「\(titleFor(key))」", duration: 2.8, sourceSession: sess)) }
+        if kind == "commit" { pop(key, .commit); if !sess.isDemo { MascotDirector.shared.noteCommit(agent) } }
+        if kind == "step" { pop(key, .step) }
+    }
+
+    private func finishRequest(_ req: PendingRequest, sentTitle: String, subtitle: String) {
         update(req.sessionKey) {
             $0.waiting = false
             $0.activity = .thinking
             $0.activityAt = Date()
             $0.lastEventAt = Date()
         }
-        let sentTitle = req.kind == .permission
-            ? (allow ? L("已允许", "Allowed") : L("已拒绝", "Denied"))
-            : L("已发送回复", "Reply Sent")
         advancePendingRequest()
         enqueue(Burst(kind: .done, agent: req.agent, title: sentTitle,
-                      subtitle: clip(answer.isEmpty ? req.title : answer, 24), duration: 2.2,
+                      subtitle: clip(subtitle.isEmpty ? req.title : subtitle, 24), duration: 2.2,
                       sourceSession: sessions.first(where: { $0.key == req.sessionKey }) ?? req.session))
+    }
+
+    /// 排在当前这条后面还有几个请求。
+    var queuedRequestCount: Int { requestQueue.count }
+
+    private func resolvePermissionHandledElsewhere(_ key: String) {
+        // 子代理的请求不跟着主线程走：主线程回合结束了，后台子代理可能还在等你批准
+        func mine(_ r: PendingRequest) -> Bool {
+            r.sessionKey == key && r.kind == .permission && r.canReplyDirectly && (r.subagentId ?? "").isEmpty
+        }
+        for r in requestQueue where mine(r) { reply(r.id, ["action": "passthrough"]) }
+        requestQueue.removeAll { mine($0) }
+        if let req = pendingRequest, mine(req) {
+            dismissPendingRequest(passthrough: true)
+        }
+    }
+
+    /// Antigravity 的 run_command：按它自己的权限设置决定要不要拦到岛上。
+    /// 顺序：岛上批准关着 → 不插手；Antigravity 自己不会问（Turbo 等）→ 不插手；
+    /// 你点过「总是允许」且这条完全对得上 → 直接允许并提示一下；否则弹卡片。
+    private func gateAntigravityCommand(reqId: String, key: String, session: PalSession, event e: [String: Any]) {
+        let a = e["approval"] as? [String: Any]
+        let cmd = (a?["command"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let truncated = (a?["commandTruncated"] as? Bool) == true
+        let kind = e["kind"] as? String
+        func passthrough() {
+            reply(reqId, ["action": "passthrough"])
+            fireToolKind(kind, key: key, agent: .antigravity, session: session)
+        }
+        guard !cmd.isEmpty, settings.isEnabled(.antigravity), settings.autoQuickReply,
+              Approvals.agyNeedsApproval() else { passthrough(); return }
+        if !truncated, let prefix = Approvals.agyAlwaysAllowed(cmd) {
+            if reply(reqId, ["action": "allow"]) == true {
+                fireToolKind(kind, key: key, agent: .antigravity, session: session)
+                enqueue(Burst(kind: .done, agent: .antigravity, title: L("已自动允许", "Auto-allowed"),
+                              subtitle: clip(prefix, 24), duration: 1.8, sourceSession: session))
+            }
+            return
+        }
+        if maybePopupQuickReply(reqId: reqId, session: session, kind: .permission, event: e, onAllowKind: kind) {
+            setWaiting(key, .antigravity, reason: L("要你批准一条命令", "Approve a command"), suppressBurst: true)
+        } else {
+            fireToolKind(kind, key: key, agent: .antigravity, session: session)
+        }
     }
 
     func dismissPendingRequest(passthrough: Bool = true) {
         guard let req = pendingRequest else { return }
         if passthrough && req.canReplyDirectly {
-            onSendReply?(req.id, ["action": "passthrough"])
+            reply(req.id, ["action": "passthrough"])
         }
         advancePendingRequest()
     }
@@ -212,7 +351,7 @@ final class SessionStore: ObservableObject {
 
     private func enqueueRequest(_ req: PendingRequest) {
         guard settings.isEnabled(req.agent) else {
-            if req.canReplyDirectly { onSendReply?(req.id, ["action": "passthrough"]) }
+            if req.canReplyDirectly { reply(req.id, ["action": "passthrough"]) }
             return
         }
         if pendingRequest == nil {
@@ -241,6 +380,12 @@ final class SessionStore: ObservableObject {
         let kind = e["kind"] as? String
         let expectReply = (e["expectReply"] as? Bool) == true
         let reqId = e["requestId"] as? String
+
+        // 这个会话已经往下走了（工具跑完、回合结束、又开始想下一步）：说明批准已经在终端或 AI 软件里处理掉了，岛上的卡片收起来。
+        if ["PostToolUse", "PostInvocation", "AfterTool", "PreInvocation", "Stop", "StopFailure", "UserPromptSubmit"].contains(event),
+           ((e["subagentId"] as? String) ?? "").isEmpty {
+            resolvePermissionHandledElsewhere(key)
+        }
 
         switch event {
         case "UserPromptSubmit", "PreInvocation":
@@ -286,7 +431,7 @@ final class SessionStore: ObservableObject {
                         $0.activityAt = Date()
                     }
                 }
-                if expectReply, let reqId { onSendReply?(reqId, ["action": "passthrough"]) }
+                if expectReply, let reqId { reply(reqId, ["action": "passthrough"]) }
                 break
             }
             let sess = ensure(key, agent, sid, e)
@@ -322,7 +467,7 @@ final class SessionStore: ObservableObject {
                         clearTurnAsk(&$0)
                     }
                 }
-                if expectReply, let reqId { onSendReply?(reqId, ["action": "passthrough"]) }
+                if expectReply, let reqId { reply(reqId, ["action": "passthrough"]) }
             } else if act == .waiting {
                 update(key) { clearTurnAsk(&$0) }
                 let reason = (e["question"] as? String) ?? (tool == "AskUserQuestion" ? L("有个问题要你回答", "Needs your answer") : L("等你看一下计划", "Waiting for plan review"))
@@ -344,11 +489,16 @@ final class SessionStore: ObservableObject {
                     }
                     $0.lastEventAt = Date()
                 }
-                if expectReply, let reqId { onSendReply?(reqId, ["action": "passthrough"]) }
+                if expectReply, let reqId {
+                    if agent == .antigravity {
+                        gateAntigravityCommand(reqId: reqId, key: key, session: sess, event: e)
+                    } else {
+                        reply(reqId, ["action": "passthrough"])
+                    }
+                }
             }
-            if kind == "push" { enqueue(Burst(kind: .push, agent: agent, title: L("代码推上去了", "Pushed to remote"), subtitle: "「\(titleFor(key))」", duration: 2.8, sourceSession: sess)) }
-            if kind == "commit" { pop(key, .commit); if !sess.isDemo { MascotDirector.shared.noteCommit(agent) } }
-            if kind == "step" { pop(key, .step) }
+            // Antigravity 的命令要先过批准：push / commit 的小动画等放行了再放（见 gateAntigravityCommand）
+            if !(agent == .antigravity && expectReply) { fireToolKind(kind, key: key, agent: agent, session: sess) }
         case "PostToolUse", "PostInvocation", "AfterTool":
             touch(key)
         case "PermissionRequest", "Elicitation":
@@ -394,19 +544,22 @@ final class SessionStore: ObservableObject {
             removeFinished(key)
             celebratedAt[key] = nil
         default:
-            if expectReply, let reqId { onSendReply?(reqId, ["action": "passthrough"]) }
+            if expectReply, let reqId { reply(reqId, ["action": "passthrough"]) }
         }
     }
 
-    private func maybePopupQuickReply(reqId: String, session: PalSession, kind: PendingRequestKind, event e: [String: Any]) {
-        guard settings.autoQuickReply else {
-            onSendReply?(reqId, ["action": "passthrough"])
-            return
+    /// 弹出岛上的卡片；返回 false 表示没弹（岛上批准关着、或者你正看着那个 AI 软件），已经交回给它自己处理。
+    @discardableResult
+    private func maybePopupQuickReply(reqId: String, session: PalSession, kind: PendingRequestKind, event e: [String: Any],
+                                      onAllowKind: String? = nil) -> Bool {
+        guard settings.autoQuickReply, settings.isEnabled(session.agent) else {
+            reply(reqId, ["action": "passthrough"])
+            return false
         }
         // 如果用户正在盯着这个 AI 软件本身（它在最前台），直接让原软件处理，不弹重弹窗打扰
         if SessionJumper.isAgentFrontmost(session.agent, session: session) {
-            onSendReply?(reqId, ["action": "passthrough"])
-            return
+            reply(reqId, ["action": "passthrough"])
+            return false
         }
         let toolName = e["tool"] as? String
         let prompt = (e["question"] as? String)
@@ -451,21 +604,28 @@ final class SessionStore: ObservableObject {
             ]
         }
 
+        let approval = kind == .permission ? Approvals.detail(from: e, agent: session.agent) : nil
         let req = PendingRequest(
             id: reqId,
             sessionKey: session.key,
             agent: session.agent,
             kind: kind,
-            title: L("\(session.agent.displayName) 等你确认", "\(session.agent.displayName) needs input"),
+            title: kind == .permission
+                ? Approvals.title(agent: session.agent, tool: toolName, detail: approval)
+                : L("\(session.agent.displayName) 等你确认", "\(session.agent.displayName) needs input"),
             prompt: prompt,
             toolName: toolName,
             options: options,
             questions: parsedQuestions,
             canReplyDirectly: true,
             createdAt: Date(),
-            session: session
+            session: session,
+            approval: approval,
+            subagentId: (e["subagentId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            onAllowKind: onAllowKind
         )
         enqueueRequest(req)
+        return true
     }
 
     /// 桌面版里归档了一个会话。
@@ -506,7 +666,8 @@ final class SessionStore: ObservableObject {
         let isDemoSession = sid.hasPrefix("demo-")
         if !isDemoSession {
             // 一旦有真实 AI 会话进来，自动清掉所有残留的演示假任务
-            sessions.removeAll { $0.isDemo }
+            // 用 remove() 一个个清，演示的审批卡片也跟着收掉
+            for demoKey in sessions.filter({ $0.isDemo }).map(\.key) { remove(demoKey) }
         }
         let now = Date()
         var s = PalSession(key: key, agent: agent, sessionId: sid, title: initialTitle(agent, sid, e),
@@ -756,7 +917,8 @@ final class SessionStore: ObservableObject {
     func clearAll() {
         demoTimers.forEach { $0.invalidate() }
         demoTimers.removeAll()
-        if let req = pendingRequest, req.canReplyDirectly { onSendReply?(req.id, ["action": "passthrough"]) }
+        if let req = pendingRequest, req.canReplyDirectly { reply(req.id, ["action": "passthrough"]) }
+        for r in requestQueue where r.canReplyDirectly { reply(r.id, ["action": "passthrough"]) }
         pendingRequest = nil
         requestQueue.removeAll()
         jumpSeq += 1
@@ -824,6 +986,43 @@ final class SessionStore: ObservableObject {
         return visibleSessions.first?.agent == a
     }
 
+    /// 演示用的审批内容（截图、自测用）。
+    private func demoApproval(kind: String, agent a: AgentKind) -> (tool: String, detail: ApprovalDetail) {
+        let cwd = "~/Documents/IslandPals"
+        if kind == "approval-edit" {
+            var d = ApprovalDetail()
+            d.path = "~/Documents/IslandPals/Sources/IslandPals/Monitor/QuotaSources.swift"
+            d.oldText = "var minInterval: TimeInterval = 15 * 60"
+            d.newText = "var minInterval: TimeInterval = 5 * 60"
+            d.cwd = cwd
+            if a == .claude {
+                d.suggestions = [PermissionSuggestion(label: L("自动接受改文件 · 本次会话", "Auto-accept edits · this session"), raw: Data("{}".utf8))]
+            }
+            return (a == .codex ? "apply_patch" : (a == .antigravity ? "replace_file_content" : "Edit"), d)
+        }
+        var d = ApprovalDetail()
+        d.cwd = cwd
+        if kind == "approval-risk" {
+            d.command = "git push --force origin main"
+            d.description = L("把改写过的提交推到远端", "Push the rewritten commits")
+        } else {
+            switch a {
+            case .codex:
+                d.command = "swift build -c release --product IslandPals\nsh Tools/monitor-check/run.sh"
+                d.description = L("编译并跑额度模块的检查", "Build and run the quota checks")
+            case .antigravity:
+                d.command = "npm run test -- --watch=false"
+                d.agyAllowPrefix = "npm run"
+            default:
+                d.command = "scripts/build.sh --install && open /Applications/IslandPals.app"
+                d.description = L("重新编译并安装 QuotaIsland", "Rebuild and install QuotaIsland")
+                d.suggestions = [PermissionSuggestion(label: "Bash(scripts/build.sh:*) · " + L("本项目", "this project"), raw: Data("{}".utf8))]
+            }
+        }
+        d.risk = Approvals.risk(command: d.command, path: nil)
+        return (a == .antigravity ? "run_command" : (a == .codex ? "shell" : "Bash"), d)
+    }
+
     func demo(kind: String, agent: AgentKind?) {
         let a = agent ?? .claude
         let key = "\(a.rawValue):demo-\(a.rawValue)"
@@ -871,6 +1070,8 @@ final class SessionStore: ObservableObject {
                 ],
                 multiSelect: true
             )
+            // 有真实的请求在等：排回队首，演示完接着显示
+            if let real = pendingRequest, real.canReplyDirectly { requestQueue.insert(real, at: 0) }
             pendingRequest = PendingRequest(
                 id: "demo-grill",
                 sessionKey: key,
@@ -884,24 +1085,25 @@ final class SessionStore: ObservableObject {
                 canReplyDirectly: false,
                 createdAt: Date()
             )
-        case "approval":
+        case "approval", "approval-risk", "approval-edit":
             if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
             update(key) { $0.waiting = true; $0.activity = .waiting }
+            let demo = demoApproval(kind: kind, agent: a)
+            // 有真实的请求在等：把它排回队首，演示完接着显示，不能被演示顶掉
+            if let real = pendingRequest, real.canReplyDirectly { requestQueue.insert(real, at: 0) }
             pendingRequest = PendingRequest(
-                id: "demo-approval",
+                id: "demo-" + kind,
                 sessionKey: key,
                 agent: a,
                 kind: .permission,
-                title: L("\(a.displayName) 请求执行命令", "\(a.displayName) Requests Permission"),
-                prompt: "Bash: scripts/build.sh --install",
-                toolName: "Bash",
-                options: [
-                    QuickReplyOption(id: "allow", label: L("允许本次", "Allow Once"), detail: nil, recommended: true),
-                    QuickReplyOption(id: "deny", label: L("拒绝", "Deny"), detail: nil, recommended: false),
-                ],
+                title: Approvals.title(agent: a, tool: demo.tool, detail: demo.detail),
+                prompt: demo.detail.command ?? demo.detail.path ?? "",
+                toolName: demo.tool,
+                options: [],
                 questions: [],
                 canReplyDirectly: false,
-                createdAt: Date()
+                createdAt: Date(),
+                approval: demo.detail
             )
         case "tools":
             if !sessions.contains(where: { $0.key == key }) { startDemo(a) }

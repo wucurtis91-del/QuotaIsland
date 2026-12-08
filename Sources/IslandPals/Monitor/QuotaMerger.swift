@@ -6,7 +6,9 @@ import Foundation
 enum QuotaMerger {
     /// 同样新的读数，按来源可靠程度挑（数字越小越优先）。
     static func sourceRank(_ source: String) -> Int {
-        if source.hasPrefix("Claude Code") { return 0 }
+        // 直接问官方的最可靠；其次是官方客户端自己写下的（缓存、对话记录、agy 自己的输出）；cross-ai 转手的排最后。
+        if source.hasPrefix(ClaudeOAuthUsageSource.sourceLabel) || source.hasPrefix(CodexAppServerSource.sourceLabel) { return 0 }
+        if source.hasPrefix("Claude Code") || source.hasPrefix(CodexSessionLogSource.sourceLabel) { return 1 }
         if source.hasPrefix("agy") { return 1 }
         if source.hasPrefix("cross-ai") { return 2 }
         return 3

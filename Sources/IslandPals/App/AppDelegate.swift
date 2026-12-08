@@ -34,8 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.watcher.localId(forCLISession: cli)
         }
         store.onSendReply = { [weak self] reqId, payload in
-            self?.server.sendReply(requestId: reqId, payload: payload)
+            self?.server.sendReply(requestId: reqId, payload: payload) ?? false
         }
+        server.onExpire = { [weak self] reqId, hungUp in self?.store.requestExpired(reqId, hungUp: hungUp) }
         watcher.onArchived = { [weak self] title, cli in self?.store.archived(title: title, cliSession: cli) }
         watcher.start()
 
@@ -63,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.menu = menu
 
         MonitorModule.start()
+        // 已接入的 AI 如果钩子过时了（App 挪了位置、规格改了）就在后台悄悄更新；没接入过的不碰
+        HookInstaller.shared.updateOnLaunch()
         TokenAnalyticsStore.shared.start()
         WidgetSync.shared.start(store: store)
 

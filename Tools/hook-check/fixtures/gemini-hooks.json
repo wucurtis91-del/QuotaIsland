@@ -1,0 +1,8 @@
+{
+  "ai-shared-realtime": {"Stop": [{"command": "python3 /x/sync.py", "timeout": 10, "type": "command"}]},
+  "island-pals": {
+    "PreInvocation": [{"command": "/Applications/IslandPals.app/Contents/MacOS/islandpals-hook antigravity PreInvocation", "timeout": 5, "type": "command"}],
+    "Stop": [{"command": "/Applications/IslandPals.app/Contents/MacOS/islandpals-hook antigravity Stop", "timeout": 5, "type": "command"}]
+  },
+  "lid-ai-guard": {"PreToolUse": [{"matcher": "run_command", "hooks": [{"command": "/x/guard.sh", "timeout": 30, "type": "command"}]}]}
+}

@@ -10,6 +10,10 @@ A macOS app that shows your Claude Code, Codex and Antigravity quota on the Dyna
 
 - **额度**：每家的 5 小时 / 每周等官方窗口剩多少、什么时候重置；额度偏低、快用完、刚重置时吉祥物的心情会变。
 - **会话**：同时在跑几个会话就排几只吉祥物；显示用时，需要你批准、出错、完成时展开提醒，点一下跳回对应的会话。
+- **在岛上批准**：agent 要运行命令、改文件、开网页时，岛上直接弹出卡片，写明它要做什么：命令全文、改动前后的对比、在哪个目录。删库、强推、`rm -rf` 这类高风险命令会标红，默认按钮换成「拒绝」。可以「允许本次」、「总是允许」或「拒绝」，拒绝时可以附一句话告诉它该怎么改。快捷键是 ⌘↩ 允许、⌘⌫ 拒绝。几个请求同时来时按顺序排队；你在终端里先处理了，卡片会自己消失。
+  - Claude Code：全部支持。「总是允许」用的是 Claude Code 自己给出的规则（比如本项目以后都允许 `npm test`）。它问你问题时也能直接在岛上点选项回答。
+  - Codex：允许本次和拒绝（附话）。Codex 的钩子不支持「总是允许」。
+  - Antigravity：允许本次、总是允许和拒绝（附话）。「总是允许」由 QuotaIsland 记住这类命令的开头（比如 `npm run`），带 `&&`、管道、重定向等符号的命令，以及强推、硬重置这类参数，都不会自动放行；记住的规则在 偏好设置 › AI 里能看到、一条条删掉。只有 Antigravity 按它自己的设置本来就要问你时（权限预设是「需要审核」或自动执行关闭）才拦，Turbo 等模式下不插手。
 - **鼠标停在岛的两头**会展开，列出全部会话和额度。窗口不挡点击。
 - **桌面小组件**：「额度」「AI 状态」「Token 活动」（最近几周的 Token 热力图、用量统计和成本估算）。
 - **偏好设置**：选显示哪几家、样式、尺寸、提示音、开机自启等。
@@ -38,7 +42,7 @@ A macOS app that shows your Claude Code, Codex and Antigravity quota on the Dyna
 | 执行命令 | 敲小电脑 |
 | 读文件、读网页 | 看书 |
 | 改文件 | 拿铅笔写字 |
-| 搜索 | 拿放大镜找 |
+| 搜索 | 各找各的：螃蟹翻石头，机器人扫描，星星打着光四处照 |
 | 浏览器、电脑操作 | 在小窗口里点鼠标 |
 | 计划、待办 | 在清单上打勾 |
 | 子代理 | 冒出两只迷你分身 |
@@ -59,7 +63,16 @@ scripts/build.sh --install                     # 编译、装到 /Applications/I
 scripts/build.sh --dmg                         # 另外生成 DMG 安装镜像
 ```
 
-钩子（让 App 知道各家 agent 在做什么）：
+### 接入各家 AI
+
+App 要靠钩子（hooks）知道各家 agent 在做什么、什么时候等你批准。最简单的办法是在 App 里点：**偏好设置 › AI › 接入**，每家一行，显示接入了没有，点「接入」或右上角「一键接入全部」就行。
+
+- 只在各家配置文件里加 QuotaIsland 自己那一组，不动别人的钩子；每次改之前都在同目录留一份 `.bak-islandpals-时间` 备份。配置文件不是有效 JSON 时一个字都不改。
+- App 要先拖进「应用程序」文件夹再接入。直接从 DMG 里打开时不让接入，免得钩子指向一个过会儿就不存在的位置。
+- App 挪了位置（钩子指向的旧程序已经不在了），而条目还是 App 当初写的样子时，启动时会自动改成指向新位置。别的情况，比如你删过或改过其中几条、新版本改了钩子的写法、或者还有条目指向一份还在的 App，启动时都不动，设置页显示「需要更新」，点「更新」才改。你没接入的不会被自动接入。
+- **Codex 接入或更新后都要重新信任一次**：命令行里输入 `/hooks`，桌面版在 设置 › Hooks。Codex 按钩子的内容和位置记信任，一改就得重新信任，不信任的话 Codex 不会调用这些钩子。断开 QuotaIsland 时，要是排在它后面的别家钩子因此挪了位置，那几条也得重新信任一次，App 会提示。
+
+从源码装的也可以用脚本，效果一样：
 
 ```bash
 /usr/bin/python3 -I scripts/install_hooks.py              # 装 Claude Code 和 Antigravity 的钩子
@@ -69,21 +82,29 @@ scripts/build.sh --dmg                         # 另外生成 DMG 安装镜像
 /Applications/IslandPals.app/Contents/MacOS/islandpals-hook demo all   # 演示整套动画
 ```
 
-钩子脚本只在各家配置里加自己那一组，不动别人的；每次改之前都在同目录留一份 `.bak-islandpals-时间` 备份。
-
 ## 额度从哪来
 
-App 自己不联网，也不需要任何账号令牌，只读本机文件（跳转会话时会连本机 `127.0.0.1` 上的调试端口）：
+不用装别的工具，各家的额度都直接从它们自己的官方客户端拿。App 会联网，但只做下面这几件事；不注册账号，不续期也不改任何登录，不往外发对话内容：
 
-- **Claude**：`~/.claude.json` 里 Claude Code 自己缓存的用量（Claude Code 查过一次用量时才会更新）。
-- **三家都可以来自 [cross-ai](https://github.com/wucurtis91-del/cross-ai)**：装了的话，读它在后台整理好的 `~/AI-Shared/quota/{claude,codex,agy}.json`。Codex 的额度目前只走这条路。
-- **Antigravity**：cross-ai 很久没更新时，自己跑一次 `agy usage`（这一步由 agy 去联网）。
-- **Token 统计**：读 `~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/antigravity` 下的对话记录，在本机计算。
+- **Claude**：读 Claude Code 自己存在钥匙串里的登录（「Claude Code-credentials」，用系统自带的 `/usr/bin/security` 只读，和 Claude Code 存它时用的是同一个命令，所以不会弹授权框）。钥匙串锁着时那一轮不读；万一读的时候弹了框、被拒绝或取消，App 就不再读（重启也不读），直到你手动点「刷新额度」。只取其中的访问令牌，大约每 2 分钟带着它向 `https://api.anthropic.com/api/oauth/usage` 问一次用量（只发到这个地址，不跟随跳转）。令牌只在内存里用，不写日志、不存盘、不发去别处；令牌过期了就不问，等 Claude Code 下次运行时自己续上，App 不替它续。Claude Code 刚问过（`~/.claude.json` 里它自己的用量缓存够新）就不重复问；被限流或出错时隔 10 分钟以上再试，登录被拒（401/403）或服务器出错（5xx）连着发生时间隔每次翻倍，最长 6 小时，成功一次或手动刷新就恢复。
+- **Codex**：读 Codex 自己的对话记录 `~/.codex/sessions/**/rollout-*.jsonl`（只看最近改过的几个文件的末尾），里面每轮对话都记着当时的额度。Codex 闲着、记录里的主额度（5 小时 / 每周）旧了的时候，大约每 5 分钟起一次 Codex 自带的 `codex app-server`，问一次额度就关掉；登录由 Codex 自己处理，App 不读也不发 `~/.codex/auth.json`。Codex 没登录或用的是 API key 时问不到额度，间隔每次翻倍，最长 6 小时。用 npm 装的 `codex` 要 node，App 会在 codex 所在的文件夹和 Homebrew 的文件夹里找。
+- **Antigravity**：自己跑 `agy usage`（由 agy 去联网），大约 5 分钟一次。
+- **[cross-ai](https://github.com/wucurtis91-del/cross-ai)（可选）**：装了的话也读它在后台整理好的 `~/AI-Shared/quota/{claude,codex,agy}.json`，Antigravity 就交给它去跑。
+- 同一个窗口有好几个来源时，用测得最新的那条。
+- **Token 统计**：读 `~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/antigravity` 下的对话记录，在本机计算，不联网。
+- 跳转会话时会连本机 `127.0.0.1` 上的调试端口。
+
+不想让 App 自己去问 Claude 或 Codex，可以关掉（关掉后 Claude 只看 `~/.claude.json` 的缓存，Codex 只看对话记录）：
+
+```sh
+defaults write com.keao.islandpals monitor.claudeLive -bool false
+defaults write com.keao.islandpals monitor.codexAppServer -bool false
+```
 
 ## 结构
 
 - `Sources/PalsCore`：钩子、App 和小组件共用的私有通道与快照格式。事件走 `~/Library/Application Support/IslandPals/events.sock`，权限 0600，带 token，服务端还会核对连过来的进程是不是同一个用户。
-- `Sources/islandpals-hook`：钩子小工具。读那家钩子的 JSON，只摘会话号、工具名、提示词开头几个字这类小字段发给 App，然后马上退出，任何情况下都是 0 退出。
+- `Sources/islandpals-hook`：钩子小工具。读那家钩子的 JSON，只摘会话号、工具名、提示词开头几个字这类小字段发给 App，然后马上退出，任何情况下都是 0 退出。要你批准时，它还会把要批准的命令、改动内容带给 App，好在卡片上给你看，然后等你在岛上点完再把结果交回给那家 AI。这些内容只走上面那条本机私有通道，不写进任何文件。
 - `Sources/IslandPals/Island`：窗口、屏幕几何、灵动岛 / 刘海形状、展开，以及和系统灵动岛的共处。
 - `Sources/IslandPals/Stage`、`Mascot`、`Design`：吉祥物的舞台、动作播放和界面样式。动作数据在 `Resources/Mascots/*.json`。
 - `Sources/IslandPals/Sessions`：会话状态。

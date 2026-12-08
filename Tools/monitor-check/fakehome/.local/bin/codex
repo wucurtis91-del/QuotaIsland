@@ -1,0 +1,41 @@
+#!/bin/sh
+# 假的 codex：只认 app-server，按 FAKE_CODEX_MODE 决定怎么回。只给 monitor-check 用。
+#   （不设）正常回应；hang 卡住；exit 一句不回就退出；nonode 像 npm 装的 codex 找不到 node（退出码 127）；
+#   error / auth 报「没登录」类的错；transient 报一个和登录无关的错；
+#   legacy 像老版本：account/rateLimits/read 带了非空 params 就报 serde 的错，不带才正常回应。
+#   设了 FAKE_CODEX_PATH_OUT 就把收到的 PATH 写进那个文件；设了 FAKE_CODEX_REQ_LOG 就把每次的请求行追加进去。
+[ "$1" = "app-server" ] || exit 2
+[ -n "$FAKE_CODEX_PATH_OUT" ] && printf '%s' "$PATH" > "$FAKE_CODEX_PATH_OUT"
+case "$FAKE_CODEX_MODE" in
+  hang) exec sleep 30 ;;
+  exit) exit 0 ;;
+  nonode) echo "env: node: No such file or directory" >&2; exit 127 ;;
+esac
+read -r init
+case "$init" in *'"initialize"'*) ;; *) exit 3 ;; esac
+# excludeResetCreditDetails 是 account/rateLimits/read 的参数，不该出现在 initialize 里
+case "$init" in *excludeResetCreditDetails*) exit 5 ;; esac
+printf '%s\n' '{"id":1,"result":{"userAgent":"fake","platformOs":"macos"}}'
+read -r initialized
+read -r req
+[ -n "$FAKE_CODEX_REQ_LOG" ] && printf '%s\n' "$req" >> "$FAKE_CODEX_REQ_LOG"
+case "$req" in *'account/rateLimits/read'*) ;; *) exit 4 ;; esac
+if [ "$FAKE_CODEX_MODE" = "legacy" ]; then
+  case "$req" in
+    *'"params":{}'*|*'"params":null'*) ;;
+    *'"params":'*)
+      printf '%s\n' '{"id":2,"error":{"code":-32600,"message":"Invalid request: invalid type: map, expected unit"}}'
+      cat >/dev/null
+      exit 0 ;;
+  esac
+else
+  case "$req" in *'"params":{"excludeResetCreditDetails":true}'*) ;; *) exit 6 ;; esac
+fi
+printf '%s\n' '{"method":"remoteControl/status/changed","params":{"status":"disabled"}}'
+case "$FAKE_CODEX_MODE" in
+  error) printf '%s\n' '{"id":2,"error":{"code":-32600,"message":"not logged in"}}' ;;
+  auth) printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"chatgpt authentication required to read rate limits"}}' ;;
+  transient) printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"failed to fetch codex rate limits: no snapshots returned"}}' ;;
+  *) printf '%s\n' '{"id":2,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex","primary":{"usedPercent":30,"windowDurationMins":300,"resetsAt":1797578825},"secondary":{"usedPercent":61,"windowDurationMins":10080,"resetsAt":1797900000},"planType":"plus"},"rateLimitsByLimitId":{"codex":{"limitId":"codex","limitName":null,"primary":{"usedPercent":30,"windowDurationMins":300,"resetsAt":1797578825},"secondary":{"usedPercent":61,"windowDurationMins":10080,"resetsAt":1797900000},"planType":"plus"},"codex_spark":{"limitId":"codex_spark","limitName":"Spark","primary":{"usedPercent":5,"windowDurationMins":300,"resetsAt":1797578825},"secondary":null}},"accountId":null,"rateLimitUpsell":null}}' ;;
+esac
+cat >/dev/null

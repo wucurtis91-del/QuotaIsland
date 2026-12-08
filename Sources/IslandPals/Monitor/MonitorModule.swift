@@ -4,7 +4,8 @@ import Network
 import os
 
 /// 监控模块对外的入口。AppDelegate 启动时调用 MonitorModule.start()。
-/// 它只读文件（和必要时跑一次只读的 agy usage），往 MonitorHub.shared 里写 quotas 和 moods。
+/// 它读各家官方客户端自己留下的数据（文件、对话记录），定时问一次官方用量（Claude 用 Claude Code 自己存的登录，
+/// Codex 起 codex app-server，Antigravity 跑 agy usage），往 MonitorHub.shared 里写 quotas 和 moods。
 enum MonitorModule {
     static func start() { QuotaMonitor.shared.start() }
 
@@ -21,6 +22,9 @@ final class QuotaMonitor {
     private let log = Logger(subsystem: "IslandPals", category: "Monitor")
     private let queue = DispatchQueue(label: "IslandPals.Monitor", qos: .utility)
     private let claudeCache = ClaudeUsageCacheSource()
+    private let claudeLive = ClaudeOAuthUsageSource()
+    private let codexLogs = CodexSessionLogSource()
+    private let codexServer = CodexAppServerSource()
     private let crossAI = CrossAIQuotaSource()
     private let agy = AgyUsageSource()
     private let moods = MoodEngine()
@@ -58,6 +62,10 @@ final class QuotaMonitor {
             agy.stateQueue = queue
             agy.lockURL = crossAI.agyLockURL
             agy.onFinished = { [weak self] in self?.refreshOnQueue(reason: "agy") }
+            claudeLive.stateQueue = queue
+            claudeLive.onFinished = { [weak self] in self?.refreshOnQueue(reason: "claude-api") }
+            codexServer.stateQueue = queue
+            codexServer.onFinished = { [weak self] in self?.refreshOnQueue(reason: "codex-app-server") }
             startTimer()
             watchCrossAIDirectory()
             watchNetwork()
@@ -80,7 +88,14 @@ final class QuotaMonitor {
     }
 
     func refresh(reason: String) {
-        queue.async { [self] in refreshOnQueue(reason: reason) }
+        queue.async { [self] in
+            if reason == "manual" {
+                // 手动刷新：Claude 接口和 Codex app-server 这次不等间隔（出错后的等待照旧）。
+                claudeLive.requestSoon()
+                codexServer.requestSoon()
+            }
+            refreshOnQueue(reason: reason)
+        }
     }
 
     /// 不会卡住调用方（菜单在主线程上调用）：返回上次刷新后生成的文字。
@@ -94,7 +109,7 @@ final class QuotaMonitor {
         f.dateFormat = "MM-dd HH:mm"
         var lines: [String] = []
         lines.append("额度监控 · 上次刷新 \(lastRefresh.map(f.string) ?? "还没有")（\(lastReason)）")
-        for s in [claudeCache, crossAI, agy] as [QuotaSource] {
+        for s in [claudeLive, claudeCache, codexLogs, codexServer, crossAI, agy] as [QuotaSource] {
             lines.append("· \(s.name)：\(s.lastProblem ?? "正常")")
         }
         let hidden = lastMerged.filter(\.unused).count
@@ -117,8 +132,28 @@ final class QuotaMonitor {
         if let until = suspendedUntil, until > now { return }
         suspendedUntil = nil
 
-        var readings = claudeCache.read(now: now) + crossAI.read(now: now)
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let claudeCached = claudeCache.read(now: now)
+        let codexLogged = codexLogs.read(now: now)
+        var readings = claudeCached + crossAI.read(now: now) + codexLogged
+
+        // Claude：Claude Code 自己刚问过（缓存够新）就不问；问的话在后台问，问完再来一次 refresh。
+        // 只看官方客户端自己写的数据算不算新，不看 cross-ai（它转手的时间不代表数据本身新）。
+        claudeLive.networkUp = networkUp
+        claudeLive.minInterval = lowPower ? 300 : 120
+        claudeLive.newestKnown = claudeCached.map(\.fetchedAt).max()
+        readings += claudeLive.read(now: now)
+
+        // Codex：对话记录里的主额度够新（Codex 正在用时每轮都会写）就不起 app-server。
+        // 只看主额度（limit_id "codex"）：只有某个模型单独的额度新，不代表 5 小时 / 每周窗口新。
+        codexServer.networkUp = networkUp
+        codexServer.minInterval = lowPower ? 600 : 300
+        codexServer.newestKnown = codexLogs.newestMain
+        readings += codexServer.read(now: now)
+
         agy.networkUp = networkUp
+        // 没装 cross-ai 时没人替我们定时跑 agy：自己 5 分钟跑一次；装了就让给它（它 10 分钟跑一次）。
+        agy.minInterval = FileManager.default.fileExists(atPath: crossAI.directory.path) ? 15 * 60 : 5 * 60
         // cross-ai 最近试过（哪怕失败了）也算：它在管 agy，我们就不重复跑。
         agy.newestKnown = (readings.filter { $0.agent == .antigravity }.map(\.fetchedAt)
                            + [crossAI.agyLastTried].compactMap { $0 }).max()
@@ -215,8 +250,11 @@ final class QuotaMonitor {
     // MARK: - 设置
 
     /// 阈值可以用 defaults 改，比如：defaults write <App 的 bundle id> monitor.tiredBelow -float 25
+    /// 不想让 App 联网问用量：monitor.claudeLive -bool false、monitor.codexAppServer -bool false。
     private func loadSettings() {
         let d = UserDefaults.standard
+        if let v = d.object(forKey: "monitor.claudeLive") as? Bool { claudeLive.enabled = v }
+        if let v = d.object(forKey: "monitor.codexAppServer") as? Bool { codexServer.enabled = v }
         if let v = d.object(forKey: "monitor.tiredBelow") as? Double { moods.tiredBelow = v }
         if let v = d.object(forKey: "monitor.exhaustedBelow") as? Double { moods.exhaustedBelow = v }
         if let g = d.string(forKey: "monitor.antigravityGroup") {

@@ -2499,10 +2499,15 @@ struct QuickReplyView: View {
                         Text(q.header + (q.multiSelect ? L(" · 可多选", " · Multi-select") : ""))
                             .font(Pal.label())
                             .foregroundStyle(Pal.ink2)
-                    } else if let tool = request.toolName, !tool.isEmpty, request.kind == .permission {
-                        Text(tool)
-                            .font(.system(size: 10.5, weight: .regular, design: .monospaced))
-                            .foregroundStyle(Pal.ink2)
+                    } else if request.kind == .permission {
+                        let project = request.approval?.cwd.map { ($0 as NSString).lastPathComponent }
+                        let parts = [project, request.toolName].compactMap { $0 }.filter { !$0.isEmpty }
+                        if !parts.isEmpty {
+                            Text(parts.joined(separator: " · "))
+                                .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                                .foregroundStyle(Pal.ink2)
+                                .lineLimit(1)
+                        }
                     }
                 }
 
@@ -2528,39 +2533,8 @@ struct QuickReplyView: View {
             }
 
             if request.kind == .permission {
-                Text(request.prompt)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(Pal.ink)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .palCard(radius: 14, padding: 10)
-
-                PalGlassGroup(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button(action: { store.submitQuickReply(answer: L("允许本次", "Allow Once"), allow: true) }) {
-                            Text(L("允许本次", "Allow Once"))
-                                .font(Pal.title(12.5))
-                                .foregroundStyle(Pal.ink)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .modifier(PalControlGlass(shape: Capsule(), selected: true))
-
-                        Button(action: { store.submitQuickReply(answer: L("拒绝", "Deny"), allow: false) }) {
-                            Text(L("拒绝", "Deny"))
-                                .font(Pal.label(12.5))
-                                .foregroundStyle(Pal.ink2)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .modifier(PalControlGlass(shape: Capsule(), selected: false))
-                    }
-                }
+                ApprovalCardBody(request: request, store: store)
+                    .id(request.id)
             } else if let q = activeQuestion {
                 Text(q.question)
                     .font(Pal.title())

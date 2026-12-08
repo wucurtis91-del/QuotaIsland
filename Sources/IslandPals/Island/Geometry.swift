@@ -389,8 +389,22 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    static func replyHeight(for req: PendingRequest) -> CGFloat {
-        if req.kind == .permission { return 178 }
+    /// 回复面板此刻的宽度：直接用 layout 的 .reply 分支算（宽度不随高度变，高度给个占位就行），
+    /// 免得这里再抄一遍各种摆放的宽度规则。批准卡片按这个宽度量文字折行。
+    private func replyPanelWidth() -> CGFloat {
+        IslandLayout.compute(
+            geo: geo, settings: settings, sessions: 0, hasBurst: false,
+            peek: false, peekHeight: 0, peekWidth: 0, replyHeight: 260,
+            system: (!settings.placement.isCorner && geo.style == .island) ? systemRect() : nil
+        ).rect.width
+    }
+
+    func replyHeight(for req: PendingRequest) -> CGFloat {
+        if req.kind == .permission {
+            // 卡片外边距 + 头像标题行 + 间距 + 批准正文（按面板真实宽度量）
+            let contentW = ApprovalMetrics.contentWidth(panelWidth: replyPanelWidth())
+            return min(440, Pal.panelPad * 2 + 36 + Pal.gap + ApprovalMetrics.bodyHeight(req, contentWidth: contentW))
+        }
         if !req.questions.isEmpty {
             let tallest = req.questions.map { q -> CGFloat in
                 var h: CGFloat = 122
@@ -420,7 +434,7 @@ final class IslandModel: ObservableObject {
         let footerCols: [QuotaFooterColumn] = (presented && peekTab == .tasks && settings.showPeekQuotaBar)
             ? footerColumns(for: monitor)
             : []
-        let replyH = store.pendingRequest.map { IslandModel.replyHeight(for: $0) }
+        let replyH = store.pendingRequest.map { replyHeight(for: $0) }
         let ps = IslandModel.peekSize(
             tab: peekTab,
             taskRows: taskRows,

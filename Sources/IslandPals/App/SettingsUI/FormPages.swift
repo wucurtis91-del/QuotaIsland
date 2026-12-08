@@ -723,7 +723,13 @@ struct AgentsTabView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // 第一组：各家 AI 显示配置
+            // 接入：把钩子写进各家 AI 的配置（DMG 安装的用户只能在这里接入）
+            HookSetupGroup(model: HookSetupModel.shared)
+
+            // Antigravity 在岛上点过「总是允许」的命令，可以一条条删掉
+            AgyAllowListGroup()
+
+            // 各家 AI 显示配置
             VStack(alignment: .leading, spacing: 6) {
                 NightGroupTitle(
                     icon: NightGlyph.ai,
@@ -849,6 +855,204 @@ struct AgentsTabView: View {
                 .nightPanel()
             }
         }
+    }
+}
+
+/// AI 页「接入」：每家一行（状态 + 一个按钮），标题右边「一键接入全部」；按完在行里显示几秒结果。
+private struct HookSetupGroup: View {
+    @ObservedObject var model: HookSetupModel
+
+    private static let warn = Color(red: 1, green: 0.62, blue: 0.52)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            NightGroupTitle(
+                icon: NightGlyph.plug,
+                title: L("接入", "Connect"),
+                trailing: L("一键接入全部", "Connect All")
+            ) {
+                model.installAll()
+            }
+
+            Text(L("把钩子写进各家 AI 的配置文件，灵动岛才能显示它们的任务和审批。写之前先备份原文件，只改自己那几条。",
+                   "Adds hooks to each AI's config file so the island can show their tasks and approvals. Backs up the file first and only changes its own entries."))
+                .font(.system(size: 11))
+                .foregroundStyle(Night.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+
+            if let problem = model.locationProblem {
+                Text(HookSetupModel.locationText(problem))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Self.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+            }
+
+            VStack(spacing: 0) {
+                ForEach(Array(HookAgent.allCases.enumerated()), id: \.element) { idx, agent in
+                    row(agent, last: idx == HookAgent.allCases.count - 1)
+                }
+            }
+            .nightPanel()
+        }
+        .onAppear { model.refresh() }
+        // 页面开着时在别处改了配置（命令行里跑了安装脚本、切回来）：App 回到前台或设置窗口重新拿到键盘就再查一次。
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
+            if !(n.object is IslandPanel) { model.refresh() }   // 岛上批准卡片拿键盘不算
+        }
+    }
+
+    private func row(_ agent: HookAgent, last: Bool) -> some View {
+        let status = model.statuses[agent]
+        let result = model.results[agent]
+        return NightFormRow(title: HookSetupModel.title(agent), sub: subText(agent, status), last: last) {
+            HStack(spacing: 12) {
+                Group {
+                    if let result {
+                        Text(HookSetupModel.resultText(result))
+                            .foregroundStyle(resultColor(result.outcome))
+                    } else if let status {
+                        Text(HookSetupModel.stateText(status.state))
+                            .foregroundStyle(stateColor(status.state))
+                    }
+                }
+                .font(.system(size: 12))
+                .lineLimit(2)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 300, alignment: .trailing)
+                .transition(.opacity)
+
+                if let status, let action = HookSetupModel.actionTitle(status.state) {
+                    NightActionButton(title: action) {
+                        model.performRowAction(agent)
+                    }
+                    .disabled(model.busy)
+                    .opacity(model.busy ? 0.5 : 1)
+                }
+            }
+        }
+    }
+
+    private func subText(_ agent: HookAgent, _ status: HookAgentStatus?) -> String {
+        var lines = [HookSetupModel.displayPath(status?.configPath ?? HookInstaller.shared.configURL(agent).path)]
+        if agent == .codex {
+            lines.append(L("接入或更新后要在 Codex 里信任一次：命令行输入 /hooks，桌面版在 设置 › Hooks",
+                           "After connecting or updating, trust the hooks in Codex: type /hooks in the CLI, or open Settings › Hooks in the desktop app"))
+        }
+        if let status, status.state == .outdated,
+           let other = status.hookBinaries.first(where: { $0 != HookInstaller.shared.hookBinary }) {
+            let suffix = "/Contents/MacOS/islandpals-hook"
+            let app = other.hasSuffix(suffix) ? String(other.dropLast(suffix.count)) : other
+            lines.append(L("现在指向另一份 App：\(HookSetupModel.displayPath(app))",
+                           "Currently points to another copy: \(HookSetupModel.displayPath(app))"))
+        }
+        if case .invalidConfig(let p)? = status?.state {
+            lines.append(HookSetupModel.problemText(p))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func stateColor(_ state: HookInstallState) -> Color {
+        switch state {
+        case .current: return Night.mint
+        case .outdated, .invalidConfig: return Self.warn
+        case .notInstalled, .toolMissing: return Night.ink3
+        }
+    }
+
+    private func resultColor(_ outcome: HookOutcome) -> Color {
+        switch outcome {
+        case .installed, .updated, .removed: return Night.mint
+        case .alreadyCurrent, .nothingToRemove, .toolMissing: return Night.ink2
+        case .invalidConfig, .appNotInPlace, .writeFailed: return Self.warn
+        }
+    }
+}
+
+/// AI 页「Antigravity 总是允许的命令」：在岛上给 Antigravity 点过「总是允许」的命令前缀，每条可以删掉。
+/// 列表存在 UserDefaults（Approvals 管），打开页面、App 回到前台、设置窗口拿到键盘时重新读。
+private struct AgyAllowListGroup: View {
+    @State private var prefixes: [String] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            NightGroupTitle(
+                icon: NightGlyph.interact,
+                title: L("Antigravity 总是允许的命令", "Antigravity Always-Allowed Commands"),
+                trailing: prefixes.isEmpty ? nil : L("\(prefixes.count) 条", "\(prefixes.count)")
+            )
+
+            Text(L("以这些开头的命令，QuotaIsland 会直接替你允许；带 &&、管道等连接符的不会。",
+                   "Commands starting with these are allowed by QuotaIsland for you; commands chained with &&, pipes and the like are not."))
+                .font(.system(size: 11))
+                .foregroundStyle(Night.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                if prefixes.isEmpty {
+                    Text(L("还没有。在岛上给 Antigravity 的命令点「总是允许」后，会列在这里。",
+                           "None yet. Commands you mark Always Allow for Antigravity on the island are listed here."))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Night.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 52)
+                } else {
+                    ForEach(Array(prefixes.enumerated()), id: \.element) { idx, prefix in
+                        row(prefix, last: idx == prefixes.count - 1)
+                    }
+                }
+            }
+            .nightPanel()
+        }
+        .onAppear(perform: reload)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            reload()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
+            if !(n.object is IslandPanel) { reload() }
+        }
+    }
+
+    private func row(_ prefix: String, last: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Text(prefix)
+                    .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Night.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(prefix)
+                Spacer(minLength: 8)
+                NightActionButton(title: L("删除", "Remove")) {
+                    Approvals.forgetAgyAllow(prefix)
+                    reload()
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(minHeight: 48)
+
+            if !last {
+                Rectangle()
+                    .fill(Night.hair)
+                    .frame(height: 1)
+                    .padding(.leading, 16)
+            }
+        }
+    }
+
+    private func reload() {
+        let now = Approvals.agyAllowedPrefixes()
+        if now != prefixes { prefixes = now }
     }
 }
 

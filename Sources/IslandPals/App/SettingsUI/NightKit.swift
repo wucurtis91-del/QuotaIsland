@@ -149,6 +149,16 @@ enum NightGlyph {
         "X.....X",
         "XXXXXXX",
     ]
+    /// 插头：AI 页「接入」。
+    static let plug = [
+        "..X.X..",
+        "..X.X..",
+        ".XXXXX.",
+        ".X...X.",
+        "..XXX..",
+        "...X...",
+        "...X...",
+    ]
 }
 
 // MARK: - 夜色背景（静态，零重绘）

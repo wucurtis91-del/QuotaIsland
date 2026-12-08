@@ -1,6 +1,7 @@
 import Foundation
 
-/// 一个额度来源。read() 在后台队列上调用，只读文件或跑只读命令，不改任何东西。
+/// 一个额度来源。read() 在后台队列上调用，只读文件、跑只读命令或发只读请求，不改任何东西；
+/// 要联网或起进程的来源在自己的队列上做，read() 马上返回手上已有的读数。
 protocol QuotaSource: AnyObject {
     var name: String { get }
     func read(now: Date) -> [QuotaReading]
@@ -42,15 +43,67 @@ final class MtimeCache<Value> {
     }
 }
 
-private func number(_ any: Any?) -> Double? {
-    switch any {
-    case let n as NSNumber: return n.doubleValue
-    case let s as String: return Double(s)
-    default: return nil
+/// 几个来源共用的取数小工具。
+enum QuotaValue {
+    static func number(_ any: Any?) -> Double? {
+        switch any {
+        case let n as NSNumber: return n.doubleValue
+        case let s as String: return Double(s)
+        default: return nil
+        }
     }
+
+    static func clampPercent(_ v: Double) -> Double { min(100, max(0, v)) }
 }
 
-private func clampPercent(_ v: Double) -> Double { min(100, max(0, v)) }
+private func number(_ any: Any?) -> Double? { QuotaValue.number(any) }
+private func clampPercent(_ v: Double) -> Double { QuotaValue.clampPercent(v) }
+
+/// 跑一个只读命令，带超时：stdin 接 /dev/null，stderr 丢掉，stdout 边跑边读（防止管道塞满）。
+/// 超时先 terminate，3 秒还不退就 SIGKILL。启动失败返回 nil。
+enum ProcessRunner {
+    struct Result {
+        var status: Int32
+        var output: Data
+        var timedOut: Bool
+    }
+
+    static func run(_ path: String, args: [String], extraEnv: [String: String] = [:], timeout: TimeInterval) -> Result? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        var env = ProcessInfo.processInfo.environment
+        for (k, v) in extraEnv { env[k] = v }
+        p.environment = env
+        p.standardInput = FileHandle.nullDevice
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+
+        let done = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in done.signal() }
+        do { try p.run() } catch { return nil }
+
+        var collected = Data()
+        let reader = DispatchQueue(label: "IslandPals.Monitor.process-read")
+        let readDone = DispatchSemaphore(value: 0)
+        reader.async {
+            collected = out.fileHandleForReading.readDataToEndOfFile()
+            readDone.signal()
+        }
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            p.terminate()
+            if done.wait(timeout: .now() + 3) == .timedOut { kill(p.processIdentifier, SIGKILL) }
+            _ = readDone.wait(timeout: .now() + 2)
+            return Result(status: -1, output: Data(), timedOut: true)
+        }
+        // 进程退了但输出还没读完（比如有子进程还拿着管道）：不碰 collected，免得和读线程抢。
+        guard readDone.wait(timeout: .now() + 5) == .success else {
+            return Result(status: p.terminationStatus, output: Data(), timedOut: false)
+        }
+        return Result(status: p.terminationStatus, output: collected, timedOut: false)
+    }
+}
 
 // MARK: - Claude：Claude Code 自己缓存在 ~/.claude.json 里的官方额度
 
@@ -85,7 +138,14 @@ final class ClaudeUsageCacheSource: QuotaSource {
         guard let cached = root["cachedUsageUtilization"] as? [String: Any],
               let util = cached["utilization"] as? [String: Any] else { return [] }
         guard let fetchedAt = QuotaDates.parse(cached["fetchedAtMs"]) else { return [] }
-        let source = "Claude Code 缓存"
+        return ClaudeUsageParser.parse(util, fetchedAt: fetchedAt, source: "Claude Code 缓存")
+    }
+}
+
+/// Claude 的用量对象（/api/oauth/usage 的返回，也就是 ~/.claude.json 里缓存的 utilization）→ 读数。
+/// 缓存来源和官方接口来源共用这一份。
+enum ClaudeUsageParser {
+    static func parse(_ util: [String: Any], fetchedAt: Date, source: String) -> [QuotaReading] {
         var out: [QuotaReading] = []
 
         // 新格式：limits 数组，带模型范围（比如只算 Fable 的每周额度）。
@@ -239,7 +299,7 @@ final class AgyUsageSource: QuotaSource {
     private let agyPath: String?
     private let runner = DispatchQueue(label: "IslandPals.Monitor.agy", qos: .utility)
 
-    /// 两次自己跑 agy 之间至少隔多久。
+    /// 两次自己跑 agy 之间至少隔多久。调度方在没装 cross-ai 时改成 5 分钟。
     var minInterval: TimeInterval = 15 * 60
     /// 已有数据（或 cross-ai 最近一次尝试）比这个新，就不跑。
     var freshEnough: TimeInterval = 20 * 60
@@ -341,42 +401,11 @@ final class AgyUsageSource: QuotaSource {
         return QuotaNaming.uniquified(out)
     }
 
-    /// 跑一个只读命令，带超时。stdin 接 /dev/null，屏蔽打开浏览器。
+    /// 跑 agy（或别的只读命令），带超时。stdin 接 /dev/null，屏蔽打开浏览器、关自动更新。只有正常退出才返回输出。
     static func run(_ path: String, args: [String], timeout: TimeInterval) -> String? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
-        var env = ProcessInfo.processInfo.environment
-        env["BROWSER"] = "/usr/bin/false"
-        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
-        env["NO_COLOR"] = "1"
-        p.environment = env
-        p.standardInput = FileHandle.nullDevice
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-
-        let done = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in done.signal() }
-        do { try p.run() } catch { return nil }
-
-        // 边跑边读，防止输出太多把管道塞满。
-        var collected = Data()
-        let reader = DispatchQueue(label: "IslandPals.Monitor.agy-read")
-        let readDone = DispatchSemaphore(value: 0)
-        reader.async {
-            collected = out.fileHandleForReading.readDataToEndOfFile()
-            readDone.signal()
-        }
-        if done.wait(timeout: .now() + timeout) == .timedOut {
-            p.terminate()
-            if done.wait(timeout: .now() + 3) == .timedOut { kill(p.processIdentifier, SIGKILL) }
-            _ = readDone.wait(timeout: .now() + 2)
-            return nil
-        }
-        // 进程退了但输出还没读完（比如有子进程还拿着管道）：不碰 collected，免得和读线程抢。
-        guard readDone.wait(timeout: .now() + 5) == .success else { return nil }
-        guard p.terminationStatus == 0 else { return nil }
-        return String(data: collected, encoding: .utf8)
+        let env = ["BROWSER": "/usr/bin/false", "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "NO_COLOR": "1"]
+        guard let r = ProcessRunner.run(path, args: args, extraEnv: env, timeout: timeout),
+              !r.timedOut, r.status == 0 else { return nil }
+        return String(data: r.output, encoding: .utf8)
     }
 }

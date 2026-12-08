@@ -10,9 +10,13 @@ final class EventServer {
     private let queue = DispatchQueue(label: "islandpals.events")
     private let token: String
     private let replyLock = NSLock()
-    private var pendingFDs: [String: Int32] = [:]
+    /// 等着回话的钩子连接：fd 加一个读源，钩子进程没了（被它那家 AI 取消、超时退出）时读源会看到 EOF。
+    private var pending: [String: (fd: Int32, watch: DispatchSourceRead)] = [:]
 
     var onEvent: (([String: Any]) -> Void)?
+    /// 等着回话的钩子已经不在了（那家 AI 自己处理掉了这次请求，或者超时）：在主线程告诉 App 收起对应的卡片。
+    /// 第二个参数：true = 钩子那头断了（被取消），false = 等太久超时。
+    var onExpire: ((String, Bool) -> Void)?
 
     init() { token = EventServer.loadOrCreateToken() }
 
@@ -63,9 +67,10 @@ final class EventServer {
 
     func stop() {
         replyLock.lock()
-        for (_, fd) in pendingFDs { close(fd) }
-        pendingFDs.removeAll()
+        let all = pending.values
+        pending.removeAll()
         replyLock.unlock()
+        for p in all { p.watch.cancel() }
 
         source?.cancel()
         source = nil
@@ -73,22 +78,40 @@ final class EventServer {
     }
 
     /// 把用户在小窗里的选择/审批结果写回给等待中的 hook 进程，并关闭连接。
-    func sendReply(requestId: String, payload: [String: Any]) {
+    /// 返回 false 表示钩子已经不在了（被取消或超时），这次回答没有送到。
+    @discardableResult
+    func sendReply(requestId: String, payload: [String: Any]) -> Bool {
         replyLock.lock()
-        let fd = pendingFDs.removeValue(forKey: requestId)
+        let p = pending.removeValue(forKey: requestId)
         replyLock.unlock()
-        guard let fd else { return }
-        defer { close(fd) }
+        guard let p else { return false }
+        defer { p.watch.cancel() }  // 读源的取消回调负责关 fd
         var one: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        guard var data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        setsockopt(p.fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        guard var data = try? JSONSerialization.data(withJSONObject: payload) else { return false }
         data.append(0x0A)
-        _ = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        let n = data.withUnsafeBytes { write(p.fd, $0.baseAddress, $0.count) }
+        return n == data.count
     }
 
     /// 放行原软件处理（返回 passthrough，绝不卡死 hook）。
     func passthrough(requestId: String) {
         sendReply(requestId: requestId, payload: ["action": "passthrough"])
+    }
+
+    /// 钩子那头断了或等太久：丢掉这条请求，告诉 App 收卡片。
+    private func expire(_ requestId: String, replyFirst: Bool) {
+        if replyFirst {
+            // 超时兜底：钩子可能还活着，先放行再关
+            guard sendReply(requestId: requestId, payload: ["action": "passthrough"]) else { return }
+        } else {
+            replyLock.lock()
+            let p = pending.removeValue(forKey: requestId)
+            replyLock.unlock()
+            guard let p else { return }
+            p.watch.cancel()
+        }
+        DispatchQueue.main.async { [weak self] in self?.onExpire?(requestId, !replyFirst) }
     }
 
     private func acceptAll() {
@@ -125,12 +148,23 @@ final class EventServer {
         if expectReply {
             let reqId = (obj["requestId"] as? String) ?? UUID().uuidString
             obj["requestId"] = reqId
+            // 钩子发完那一行就只等回话，不会再写东西；读源一旦可读，要么是 EOF（钩子没了），要么是对方乱发，都当作这条请求结束。
+            let watch = DispatchSource.makeReadSource(fileDescriptor: c, queue: queue)
+            watch.setEventHandler { [weak self] in
+                var probe: UInt8 = 0
+                let n = recv(c, &probe, 1, MSG_PEEK | MSG_DONTWAIT)
+                if n > 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) || n == 0 {
+                    self?.expire(reqId, replyFirst: false)
+                }
+            }
+            watch.setCancelHandler { close(c) }
             replyLock.lock()
-            pendingFDs[reqId] = c
+            pending[reqId] = (c, watch)
             replyLock.unlock()
+            watch.resume()
             // 兜底：270 秒后仍未处理则自动放行，避免泄露 fd
             queue.asyncAfter(deadline: .now() + 270) { [weak self] in
-                self?.passthrough(requestId: reqId)
+                self?.expire(reqId, replyFirst: true)
             }
         } else {
             close(c)
