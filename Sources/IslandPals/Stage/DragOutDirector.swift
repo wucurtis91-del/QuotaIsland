@@ -17,7 +17,8 @@ protocol DragOutHost: AnyObject {
     func dragOutSetFrozen(_ key: String, _ frozen: Bool)
 }
 
-/// 从展开面板里把任务的吉祥物拖到屏幕上。可以 ⌘ 点选几只一起拖；放下后在窗口顶、程序坞、屏幕底上玩，
+/// 把任务的吉祥物拖到屏幕上：从展开面板的任务行里拖，或者直接从岛上（收起态 / 展开面板顶栏）那只拖。
+/// 可以 ⌘ 点选几只一起拖；放下后在窗口顶、程序坞、屏幕底上玩，
 /// 没人理约 40 秒就自己回岛（一直有人逗就一直玩，最多 5 分钟）。
 ///
 /// 和自动出岛（EscapeDirector）分开管：那边一次只出去一只，自己按礼仪决定什么时候出去；
@@ -27,8 +28,10 @@ final class DragOutDirector {
     struct Member {
         let key: String
         let agent: AgentKind
-        /// 任务行里那只小图所在小格的矩形（AppKit 全局坐标）。
+        /// 拎起来那一刻它在哪：任务行里那只小图所在的小格，或者岛上它站着的身体框（AppKit 全局坐标）。
         let tileRect: CGRect
+        /// 拎起来那一刻的格子大小：任务行小图是 tileCell；岛上那只按岛的高度算，可能略小。
+        var cell: CGFloat = DragOutDirector.tileCell
     }
 
     static let idleReturnSeconds: Double = 40
@@ -90,7 +93,7 @@ final class DragOutDirector {
         let room = max(0, Self.maxOut - pals.count)
         for (rank, m) in fresh.prefix(room).enumerated() {
             let tile = space.fromAppKit(m.tileRect)
-            let tileBody = PalFrame.bodySize(agent: m.agent, cell: Self.tileCell)
+            let tileBody = PalFrame.bodySize(agent: m.agent, cell: m.cell)
             let feet = CGPoint(x: tile.midX, y: tile.midY + tileBody.height / 2)
             let cfg = PalBehavior.Config(agent: m.agent, cell: Self.stageCell)
             let size = PalFrame.bodySize(agent: m.agent, cell: Self.stageCell)
@@ -116,10 +119,11 @@ final class DragOutDirector {
             hit.keepOutTop = space.menuBarHeight
             hit.open(level: StageController.hitLevel, sharingType: .none)
 
-            let first = PalFrame(pos: feet, cell: Self.tileCell, look: PalLook(agent: m.agent, content: .frozenStand, flipX: false, outlined: false),
+            let first = PalFrame(pos: feet, cell: m.cell, look: PalLook(agent: m.agent, content: .frozenStand, flipX: false, outlined: false),
                                  snapCell: false)
             let pal = FreePal(key: m.key, agent: m.agent, actor: actor, fx: fx, hit: hit,
                               behavior: behavior, bornAt: now, firstFrame: first)
+            pal.startCell = m.cell
             hit.onInput = { [weak self, weak pal] input in
                 guard let self, let pal else { return }
                 self.handleHitInput(input, pal: pal)
@@ -316,12 +320,12 @@ final class DragOutDirector {
                 }
             }
 
-            // 刚从面板里拎出来的一小段：从小格里的大小长到舞台大小，最开始几帧不描边（和面板里那只对得上）
+            // 刚拎出来的一小段：从小格（或岛上）的大小长到舞台大小，最开始几帧不描边（和原来那只对得上）
             var frame = raw
             let age = now - pal.bornAt
             if age < 0.18 {
                 let e = Ease.easeOut.apply(CGFloat(max(0, age) / 0.18))
-                frame.cell = Self.tileCell + (Self.stageCell - Self.tileCell) * e
+                frame.cell = pal.startCell + (Self.stageCell - pal.startCell) * e
                 frame.snapCell = false
                 if age < 0.06 { frame.look.outlined = false }
             }
@@ -480,6 +484,8 @@ private final class FreePal {
     let bornAt: Double
     var releasedAt: Double?
     var lastFrame: PalFrame
+    /// 拎起来那一刻的格子大小（见 Member.cell），头 0.18 秒从它长到舞台大小。
+    var startCell: CGFloat = DragOutDirector.tileCell
     var lastHomeCheck: Double = -.infinity
     var waitingHomeSince: Double?
     var finished = false

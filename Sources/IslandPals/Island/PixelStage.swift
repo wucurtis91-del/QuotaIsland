@@ -328,6 +328,21 @@ final class PixelStageView: NSView {
         }
         return out
     }
+
+    /// 同上，按会话取各只的站位（stand 姿势的身体框；拖出去的也保留），换成目标窗口内的左上原点坐标：
+    /// 岛上同一家有好几只时，用来认出按住的是哪一只。
+    func panelSessionRects(in targetWindow: NSWindow) -> [String: CGRect] {
+        guard active, let window, window === targetWindow else { return [:] }
+        let bufHpt = (bufH > 0 && bufScale > 0) ? (CGFloat(bufH) / bufScale) : bounds.height
+        let winH = targetWindow.frame.height
+        var out: [String: CGRect] = [:]
+        for (key, slot) in sessionHomes where slot.rect.width > 0 && slot.rect.height > 0 {
+            let r = slot.rect
+            let winRect = convert(NSRect(x: r.minX, y: bufHpt - r.maxY, width: r.width, height: r.height), to: nil)
+            out[key] = CGRect(x: winRect.minX, y: winH - winRect.maxY, width: winRect.width, height: winRect.height)
+        }
+        return out
+    }
 }
 
 struct PixelStage: NSViewRepresentable {

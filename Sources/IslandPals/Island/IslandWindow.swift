@@ -16,11 +16,16 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     private let host: NSHostingView<IslandView>
     let system = SystemIslandBridge()
     private var escapeDirector: EscapeDirector?
-    /// 从展开面板里拖到屏幕上的吉祥物。
+    /// 用户亲手拖到屏幕上的吉祥物（从任务行，或者直接从岛上）。
     private var dragOut: DragOutDirector?
     /// 在任务行的吉祥物小格上按下了（还没松手）：拖动超过 4pt 就拖出来，没拖就当点了这一行（跳回会话）。
     private var tilePress: (key: String, start: CGPoint, dragging: Bool)?
+    /// 在岛上那只（收起态 / 展开面板顶栏）身上按下了：没拖就是摸一下，拖动超过 4pt 就把它拎出岛。
     private var pettingDownAgent: AgentKind?
+    /// 按下的位置：start 是全局坐标（量拖了多远），local 是面板内坐标（认是哪一只）。
+    private var pettingDownAt: (start: CGPoint, local: CGPoint)?
+    /// 岛上那只已经被拎出去、鼠标还没松：这期间的拖动和松手都归拖出管，不展开面板。
+    private var islandDragging = false
     private var petClickTimes: [AgentKind: [Double]] = [:]
     private var lastUserAppClickAt: Double = -Double.infinity
     private var globalMouseMonitor: Any?
@@ -333,6 +338,8 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseMask) { [weak self] event in
             if event.type == .leftMouseUp {
                 self?.pettingDownAgent = nil
+                self?.pettingDownAt = nil
+                self?.islandDragging = false
                 self?.tilePress = nil
             }
             self?.handlePointerEvent()
@@ -615,6 +622,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
                     guard let self else { return }
                     self.hoverWork = nil
                     guard CACurrentMediaTime() >= self.suppressHoverExpandUntil,
+                          !self.islandDragging,
                           !self.model.peek, !self.model.pinned,
                           Settings.shared.hoverPeek,
                           self.store.burst == nil, self.store.pendingRequest == nil else { return }
@@ -688,6 +696,8 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
                 let cur = model.layout(store: store, monitor: MonitorHub.shared)
                 if let agent = pettableMascot(at: local, layout: cur) {
                     pettingDownAgent = agent
+                    pettingDownAt = (NSEvent.mouseLocation, local)
+                    islandDragging = false
                     cancelHoverTimers()
                     return nil
                 }
@@ -695,24 +705,33 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             lastUserAppClickAt = CACurrentMediaTime()
             return event
         }
+        if event.type == .leftMouseDragged {
+            if islandDragging { return nil }
+            if let agent = pettingDownAgent, let down = pettingDownAt {
+                let m = NSEvent.mouseLocation
+                guard hypot(m.x - down.start.x, m.y - down.start.y) > 4 else { return nil }
+                // 按住岛上那只拖开了：拎出岛。拎不了（比如正在出岛的就是它）也不再算摸。
+                pettingDownAgent = nil
+                pettingDownAt = nil
+                if startIslandDragOut(agent: agent, near: down.local) {
+                    islandDragging = true
+                    cancelHoverTimers()
+                }
+                return nil
+            }
+        }
         if event.type == .leftMouseUp {
+            if islandDragging {
+                islandDragging = false
+                if !model.peek { suppressHoverExpand(for: 1.0) }
+                updateMousePassthrough()
+                return nil
+            }
             if let agent = pettingDownAgent {
                 pettingDownAgent = nil
+                pettingDownAt = nil
                 recordIslandPet(agent: agent)
-                if !model.peek {
-                    hoverWork?.cancel()
-                    hoverWork = nil
-                    suppressHoverExpandUntil = CACurrentMediaTime() + 2.0
-                    petSuppressWork?.cancel()
-                    let suppressWork = DispatchWorkItem { [weak self] in
-                        guard let self else { return }
-                        self.petSuppressWork = nil
-                        self.suppressHoverExpandUntil = -Double.infinity
-                        self.handlePointerEvent()
-                    }
-                    petSuppressWork = suppressWork
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: suppressWork)
-                }
+                if !model.peek { suppressHoverExpand(for: 2.0) }
                 updateMousePassthrough()
                 return nil
             }
@@ -723,7 +742,23 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         return event
     }
 
-    // MARK: 把任务行里的吉祥物拖到屏幕上（⌘ 点可多选）
+    /// 摸完、或者把岛上那只拎出去松手后，鼠标还停在岛上：这一会儿先别悬停展开面板。
+    private func suppressHoverExpand(for seconds: Double) {
+        hoverWork?.cancel()
+        hoverWork = nil
+        suppressHoverExpandUntil = CACurrentMediaTime() + seconds
+        petSuppressWork?.cancel()
+        let suppressWork = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.petSuppressWork = nil
+            self.suppressHoverExpandUntil = -Double.infinity
+            self.handlePointerEvent()
+        }
+        petSuppressWork = suppressWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: suppressWork)
+    }
+
+    // MARK: 把吉祥物拖到屏幕上：从任务行的小格，或者直接从岛上那只（⌘ 点可多选）
 
     /// 返回 true：这个事件归拖出管，不再交给面板（面板里那一行的按钮收不到，就不会误跳转）。
     private func handleTileMouseEvent(_ event: NSEvent) -> Bool {
@@ -787,8 +822,10 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         }
     }
 
-    private func startDragOut(grabbedKey: String) {
-        guard let dragOut, let screen = panel.screen else { return }
+    /// `lead`：抓的那只不在任务行里、而是从岛上拎的（给出它在岛上的位置和大小）；nil = 从任务行小格拎。
+    @discardableResult
+    private func startDragOut(grabbedKey: String, lead: DragOutDirector.Member? = nil) -> Bool {
+        guard let dragOut, let screen = panel.screen else { return false }
         let sessions = store.visibleSessions
         var keys = [grabbedKey]
         if model.mascotSelection.contains(grabbedKey) {
@@ -797,13 +834,36 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         model.mascotSelection.removeAll()
         let members: [DragOutDirector.Member] = keys.compactMap { key in
             guard !model.mascotsOut.contains(key),
-                  let s = sessions.first(where: { $0.key == key }),
-                  let r = model.mascotTileRects[key] else { return nil }
+                  let s = sessions.first(where: { $0.key == key }) else { return nil }
+            if let lead, lead.key == key { return lead }
+            guard let r = model.mascotTileRects[key] else { return nil }
             return DragOutDirector.Member(key: key, agent: s.agent, tileRect: panelLocalToScreen(r))
         }
-        guard !members.isEmpty else { return }
+        guard !members.isEmpty else { return false }
         escapeDirector?.abort("drag-out")
         dragOut.begin(members: members, screen: screen, pointer: NSEvent.mouseLocation)
+        return true
+    }
+
+    /// 把岛上那只（收起态或展开面板顶栏）直接拎出岛。⌘ 选中了它，选中的任务行那几只也一起出去。
+    /// 返回 false：现在拎不了（审批卡在岛上、它已经在外面了……）。
+    private func startIslandDragOut(agent: AgentKind, near local: CGPoint) -> Bool {
+        guard store.pendingRequest == nil, store.burst == nil,
+              let sv = PixelStageView.primaryStageView,
+              let key = islandSessionKey(agent: agent, near: local, stage: sv),
+              let box = sv.screenMascotBox(forSession: key, agent: agent) else { return false }
+        let lead = DragOutDirector.Member(key: key, agent: agent, tileRect: box.rect, cell: box.cell)
+        return startDragOut(grabbedKey: key, lead: lead)
+    }
+
+    /// 岛上按住的是哪个任务：这一家在岛上的几只里，站位离按下的地方最近的那只（岛样式只画第一只）。
+    private func islandSessionKey(agent: AgentKind, near local: CGPoint, stage: PixelStageView) -> String? {
+        let homes = stage.panelSessionRects(in: panel)
+        let candidates = store.visibleSessions.compactMap { s -> (key: String, rect: CGRect)? in
+            guard s.agent == agent, !model.mascotsOut.contains(s.key), let r = homes[s.key] else { return nil }
+            return (s.key, r)
+        }
+        return candidates.min { abs($0.rect.midX - local.x) < abs($1.rect.midX - local.x) }?.key
     }
 
     /// 面板内坐标（左上原点）→ AppKit 全局坐标。
@@ -845,7 +905,12 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         guard cur.mode != .hidden else { return false }
         let f = panel.frame
         let local = CGPoint(x: p.x - f.minX, y: f.maxY - p.y)
-        return cur.rect.insetBy(dx: -6, dy: -6).contains(local)
+        // 拖回岛上就回家。收起时岛只是一条药丸，松手位置差一点就算没放上去，所以留宽：
+        // 药丸（和旁边那个小气泡）四周 28pt 内都算；面板开着时面板本身就够大，留 10pt。
+        let pad: CGFloat = cur.mode == .compact ? 28 : 10
+        if cur.rect.insetBy(dx: -pad, dy: -pad).contains(local) { return true }
+        if let b = cur.bubble, b.insetBy(dx: -pad, dy: -pad).contains(local) { return true }
+        return false
     }
 
     func dragOutSetHidden(_ key: String, _ hidden: Bool) {
