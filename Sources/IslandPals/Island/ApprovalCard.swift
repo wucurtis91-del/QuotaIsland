@@ -11,9 +11,9 @@ struct ApprovalCardBody: View {
     @FocusState private var noteFocused: Bool
     /// 这块正文实际拿到的宽度。岛的高度（IslandModel.replyHeight）用面板宽度减同样的边距来算，两边量的是同一个宽度。
     @State private var contentWidth = ApprovalMetrics.contentWidth(panelWidth: ApprovalMetrics.defaultPanelWidth)
-    /// 面板此刻是不是键盘窗口。全局快捷键注册不上时，⌘↩ / ⌘− 只有面板拿着键盘才到得了这里。
+    /// 面板此刻是不是键盘窗口。全局快捷键注册不上时，⌥⌘↩ / ⌥⌘− 只有面板拿着键盘才到得了这里。
     @State private var panelIsKey = false
-    /// ⌘↩ / ⌘− 注册成了全局快捷键：卡片在岛上时在哪都能按，不用把鼠标移过来（见 ApprovalHotkeys）。
+    /// ⌥⌘↩ / ⌥⌘− 注册成了全局快捷键：卡片在岛上时在哪都能按，不用把鼠标移过来（见 ApprovalHotkeys）。
     @State private var globalKeys = false
     /// 放不下、要滚的命令 / 补丁已经滚到底：到底了底边就不再淡出。
     @State private var scrolledToEnd = false
@@ -216,18 +216,19 @@ struct ApprovalCardBody: View {
     private var buttons: some View {
         PalGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
-                choiceButton(L("允许本次", "Allow Once"), emphasized: !risky, shortcut: risky ? nil : "⌘↩") { submit(.allowOnce) }
-                    .keyboardShortcut(risky ? nil : KeyboardShortcut(.return, modifiers: .command))
+                choiceButton(L("允许本次", "Allow Once"), emphasized: !risky, shortcut: risky ? nil : "⌥⌘↩") { submit(.allowOnce) }
+                    .keyboardShortcut(risky ? nil : KeyboardShortcut(.return, modifiers: [.command, .option]))
                 if request.alwaysAllowLabel != nil {
                     choiceButton(L("总是允许", "Always Allow"), emphasized: false) { submit(.allowAlways) }
                 }
-                choiceButton(L("拒绝", "Deny"), emphasized: risky, shortcut: "⌘−") {
+                choiceButton(L("拒绝", "Deny"), emphasized: risky, shortcut: "⌥⌘−") {
                     let t = denyNote.trimmingCharacters(in: .whitespacesAndNewlines)
                     submit(.deny(t.isEmpty ? nil : t))
                 }
-                // ⌘− 拒绝。不用 ⌘⌫：真按 ⌫ 时 AppKit 给的字符是 U+007F，SwiftUI 的 .delete（U+0008）对不上，按了没反应；
-                // ⌘⌫ 在备注框里还是「删到行首」。⌘− 不是编辑快捷键，写备注时也能直接按，拒绝时带上写的话。
-                .keyboardShortcut(KeyboardShortcut("-", modifiers: .command))
+                // ⌥⌘− 拒绝。不用 ⌘⌫：真按 ⌫ 时 AppKit 给的字符是 U+007F，SwiftUI 的 .delete（U+0008）对不上，按了没反应；
+                // ⌘⌫ 在备注框里还是「删到行首」。⌥⌘− 不是编辑快捷键，写备注时也能直接按，拒绝时带上写的话。
+                // 带 ⌥ 的原因见 ApprovalHotkeys：⌥⌘↩ / ⌥⌘− 会抢走别的应用的「发送」和「缩小」。
+                .keyboardShortcut(KeyboardShortcut("-", modifiers: [.command, .option]))
             }
         }
     }
@@ -238,7 +239,7 @@ struct ApprovalCardBody: View {
         store.submitApproval(choice, for: request.id)
     }
 
-    /// 全局快捷键按下。卡片出来不到 0.4 秒不算数：你正要给别的应用按 ⌘↩ 时卡片刚好弹出来，不会被允许掉。
+    /// 全局快捷键按下。卡片出来不到 0.4 秒不算数：你正要给别的应用按 ⌥⌘↩ 时卡片刚好弹出来，不会被允许掉。
     /// 按住不放的连发在 ApprovalHotkeys 里已经滤掉了。
     private func submitFromHotkey(_ action: ApprovalHotkeys.Action) {
         guard ProcessInfo.processInfo.systemUptime - appearedAt >= 0.4 else { return }
@@ -252,8 +253,8 @@ struct ApprovalCardBody: View {
         }
     }
 
-    /// 键盘触发的提交（⌘↩ / ⌘− / 备注框回车）不算数的情况：按住不放的连发，或卡片出来还不到 0.4 秒。
-    /// 免得按住 ⌘↩ 一路把后面排队的卡片全允许掉，或给上一张按的键落到刚换上来的这张。鼠标点击不受影响。
+    /// 键盘触发的提交（⌥⌘↩ / ⌥⌘− / 备注框回车）不算数的情况：按住不放的连发，或卡片出来还不到 0.4 秒。
+    /// 免得按住 ⌥⌘↩ 一路把后面排队的卡片全允许掉，或给上一张按的键落到刚换上来的这张。鼠标点击不受影响。
     private var keyboardSubmitBlocked: Bool {
         guard let e = NSApp.currentEvent, e.type == .keyDown else { return false }
         if e.isARepeat { return true }
@@ -286,7 +287,7 @@ struct ApprovalCardBody: View {
         .modifier(PalControlGlass(shape: Capsule(), selected: emphasized))
     }
 
-    /// 现在按 ⌘↩ / ⌘− 能不能到这张卡：全局快捷键注册上了，或者面板正拿着键盘。
+    /// 现在按 ⌥⌘↩ / ⌥⌘− 能不能到这张卡：全局快捷键注册上了，或者面板正拿着键盘。
     private var shortcutsLive: Bool { globalKeys || panelIsKey }
 
     /// 只在全局快捷键注册不上、鼠标又不在卡片上时出现。
