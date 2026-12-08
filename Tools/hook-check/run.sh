@@ -105,6 +105,34 @@ PYEOF
 grep -q '在 Codex 里输入 /hooks 重新信任一次' "$OUT/pos-py.txt" && echo "ok: Python 更新 Codex 后提醒重新信任" || { cat "$OUT/pos-py.txt"; echo "FAIL: 没提醒重新信任"; exit 1; }
 pyhook pos-py --codex | grep -q '重新信任' && { echo "FAIL: 没改 Codex 也提醒了"; exit 1; } || echo "ok: Codex 已经是最新、没写时不提醒"
 
+# Codex 的 PreToolUse 从一组变成两组：旧的 [我们的, 别人的] 更新后别人的组还在第 1 组（Codex 按位置记信任），
+# 多出来的 request_user_input 组加在最后；再换一次程序位置也不变。两边逐字节一样
+for H in two-sw two-py; do
+  mkdir -p "$OUT/$H/.claude" "$OUT/$H/.codex" "$OUT/$H/.gemini/config"
+  printf '{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "%s codex", "timeout": 5}]}, {"matcher": "Bash", "hooks": [{"type": "command", "command": "guard.sh"}]}]}}\n' "$OLD" > "$OUT/$H/.codex/hooks.json"
+done
+"$OUT/hook-check" apply "$OUT/two-sw" "$BIN" install >/dev/null
+pyhook two-py --codex >/dev/null
+same "Codex PreToolUse 一组变两组" two-sw two-py .codex/hooks.json
+checktwo() {
+"$PY" -I - "$1" "$2" <<'PYEOF'
+import json, sys
+home, b = sys.argv[1], sys.argv[2]
+x = json.load(open(home + "/.codex/hooks.json"))["hooks"]["PreToolUse"]
+ok = (len(x) == 3 and x[0]["hooks"][0]["command"].startswith("'" + b + "'") and "matcher" not in x[0]
+      and x[1]["hooks"][0]["command"] == "guard.sh" and x[1]["matcher"] == "Bash"
+      and x[2]["matcher"] == "request_user_input" and x[2]["hooks"][0]["command"].startswith("'" + b + "'"))
+sys.exit(0 if ok else 1)
+PYEOF
+}
+checktwo "$OUT/two-sw" "$BIN" && echo "ok: Codex PreToolUse 更新后别人的组还在第 1 组，新的一组加在最后" || { cat "$OUT/two-sw/.codex/hooks.json"; echo "FAIL: 别人的组换了位置"; exit 1; }
+BIN2="$OUT/Quota Island 2.app/Contents/MacOS/islandpals-hook"
+mkdir -p "$(dirname "$BIN2")"; cp "$BIN" "$BIN2"
+"$OUT/hook-check" apply "$OUT/two-sw" "$BIN2" install >/dev/null
+HOME="$OUT/two-py" ISLANDPALS_HOOK_BIN="$BIN2" "$PY" -I "$ROOT/scripts/install_hooks.py" --codex >/dev/null
+same "Codex PreToolUse 再换一次程序" two-sw two-py .codex/hooks.json
+checktwo "$OUT/two-sw" "$BIN2" && echo "ok: 再换一次程序：三组的位置都不变" || { cat "$OUT/two-sw/.codex/hooks.json"; echo "FAIL: 再换一次后位置变了"; exit 1; }
+
 # 断开的符号链接：两边都在链接指向的位置新建文件，链接本身不变，内容逐字节一样
 for H in ln-sw ln-py; do
   mkdir -p "$OUT/$H/.claude" "$OUT/$H/.codex" "$OUT/$H/.gemini/config" "$OUT/$H/dotfiles"

@@ -405,28 +405,31 @@ final class IslandModel: ObservableObject {
             let contentW = ApprovalMetrics.contentWidth(panelWidth: replyPanelWidth())
             return min(440, Pal.panelPad * 2 + 36 + Pal.gap + ApprovalMetrics.bodyHeight(req, contentWidth: contentW))
         }
-        if !req.questions.isEmpty {
-            let tallest = req.questions.map { q -> CGFloat in
-                var h: CGFloat = 122
-                if req.questions.count > 1 { h += 24 }
-                for opt in q.options.prefix(4) {
-                    h += (opt.detail?.isEmpty == false) ? 42 : 28.5
-                }
-                return h
-            }.max() ?? 210
-            // 页脚一行（跳过、快捷键提示、排队数）：间距 10 + 一行小字
-            return min(434, max(210, tallest + 24))
-        }
-        var h: CGFloat = 146   // 同上，含页脚一行
-        let opts = Array(req.options.prefix(4))
-        if opts.isEmpty {
-            h += 2 * 28.5
-        } else {
-            for opt in opts {
-                h += (opt.detail?.isEmpty == false) ? 42 : 28.5
+        // 提问卡片（QuickReplyView）：按面板真实宽度量题目折几行，其余按视图里的固定尺寸加起来。
+        // 上下内边距 + 头像标题行 36 + 题目 + 选项卡片 + 输入行 28 + 页脚一行小字，中间各隔 Pal.gap；
+        // 最后多留 6 避开面板底下的圆角。只有提问文字、没有 questions 的按一道题算（视图里也是这样拼的）。
+        let contentW = ApprovalMetrics.contentWidth(panelWidth: replyPanelWidth())
+        let titleNS = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let labelNS = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let microNS = NSFont.systemFont(ofSize: 10, weight: .regular)
+        let titleLine = ApprovalMetrics.lineHeight(titleNS)
+        let labelLine = ApprovalMetrics.lineHeight(labelNS)
+        let microLine = ApprovalMetrics.lineHeight(microNS)
+        let qs: [(text: String, options: [QuickReplyOption])] = req.questions.isEmpty
+            ? [(req.prompt, req.options)]
+            : req.questions.map { ($0.question, $0.options) }
+        let tallest = qs.map { q -> CGFloat in
+            let text = min(ApprovalMetrics.textHeight(q.text, titleNS, width: contentW - 4), 3 * titleLine)
+            let opts = Array(q.options.prefix(4))
+            var rows: CGFloat = 0
+            for o in opts {
+                rows += (o.detail?.isEmpty == false) ? labelLine + 2 + microLine + 15 : labelLine + 14
             }
-        }
-        return min(384, max(214, h))
+            if opts.count > 1 { rows += CGFloat(opts.count - 1) }      // 行间细线
+            return text + Pal.gap + rows        // 没有选项时选项卡片是空的，但前面的间距还在
+        }.max() ?? titleLine
+        let h = Pal.panelPad * 2 + 36 + Pal.gap + tallest + Pal.gap + 28 + Pal.gap + microLine + 6
+        return min(440, max(180, ceil(h)))
     }
 
     func layout(store: SessionStore, monitor: MonitorHub) -> IslandLayout {

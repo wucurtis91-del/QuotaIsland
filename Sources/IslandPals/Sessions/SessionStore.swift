@@ -22,10 +22,21 @@ final class SessionStore: ObservableObject {
     /// 自你上次发消息以来已经报过完成的会话。系统再把它叫醒（后台通知、别的会话发来消息），回两句又停时不再报一次。
     private var celebratedAt: [String: Date] = [:]
     private var requestQueue: [PendingRequest] = []
-    /// 先收着不弹的请求：发来时那家 AI 自己的窗口就在最前面，它自己的对话框也开着，不用岛再弹一遍。
-    /// 你在那边答了，钩子断开，这里跟着删掉；你换到别的应用或别的桌面时还没答，就弹到岛上（见 wakeDormantRequests）。
-    /// 只收那家 AI 会同时显示自己对话框的请求（Claude 的 PermissionRequest）；会卡住它的钩子（PreToolUse）不能收着。
+    /// 先收着不弹的请求：发来时你正看着那个会话，它自己的对话框也开着，不用岛再弹一遍。
+    /// 你换到别的会话、应用或桌面时还没答，就弹到岛上（见 wakeDormantRequests）；你又回到那个会话，没碰过的卡片再收回来。
+    /// 只收 holdable 的请求（那家 AI 自己的框和钩子同时在、哪边先答算哪边）；会卡住它的钩子（PreToolUse）不能收着。
+    /// 注意：你在 Claude 的框里答了，Claude 并不断开钩子，靠 hostPrompts 读它的日志知道答掉了（见 resolveAnsweredInHost）。
     private var dormantRequests: [PendingRequest] = []
+    /// Claude 桌面版自己的框什么时候被你答掉（读 main.log）。
+    private let hostPrompts = ClaudeHostPrompts.shared
+    /// 日志里的框（rid）认领岛上的哪张卡片。
+    private var hostBinder = ClaudeHostBinder()
+    /// 卡片 id → 它那个会话在 Claude 桌面版里的 local_ id（每半秒都要用，查一次记下来）。
+    private var hostLocalIds: [String: String] = [:]
+    /// 收着的请求从什么时候起你没在看那个会话了：要连着 0.6 秒都不在才弹，免得锁屏、启动器一闪就弹出来。
+    private var outOfViewSince: [String: TimeInterval] = [:]
+    /// 卡着那家 AI 的卡片从什么时候起你在看那个会话了：连着 0.8 秒才交回去（见 releaseBlockingInView）。
+    private var inViewSince: [String: TimeInterval] = [:]
     /// 自己换上来的卡片：前一张不是你在岛上处理掉的（在终端或 AI 自己的窗口里答了、会话往下走了），排队的这张自己顶上来。
     /// 你可能还没看见它，全局快捷键要多等一会儿才算数（见 ApprovalCardBody.submitFromHotkey）。
     private var unseenSwapIds: Set<String> = []
@@ -72,39 +83,176 @@ final class SessionStore: ObservableObject {
         workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     }
 
-    /// 收着的请求里，你已经没在看那个会话的（换了应用、换了桌面、在 Claude 里换到别的会话），弹到岛上。
+    /// 你是不是正看着这个请求的会话（会话已经从列表里移走了就用请求带着的快照）。
+    private func isInView(_ req: PendingRequest) -> Bool {
+        let s = sessions.first(where: { $0.key == req.sessionKey }) ?? req.session
+        return s.map { SessionJumper.isSessionInView($0) } ?? SessionJumper.isAgentFrontmost(req.agent, session: nil)
+    }
+
+    /// 锁屏、屏保在最前面：你不在看屏幕，收着的先别弹。
+    private static let lockedFrontBundles: Set<String> = ["com.apple.loginwindow", "com.apple.ScreenSaver.Engine"]
+
+    /// 收着的请求里，你已经没在看那个会话的（换了应用、换了桌面、在 Claude 里换到别的会话），连着 0.6 秒都这样就弹到岛上。
+    /// 岛上批准被关掉了：收着的全部交回给它自己处理。
     private func wakeDormantRequests() {
-        guard !dormantRequests.isEmpty else { updateDormantPoll(); return }
+        guard !dormantRequests.isEmpty else { updateHostPoll(); return }
+        guard settings.autoQuickReply else {
+            for r in dormantRequests where r.canReplyDirectly { reply(r.id, ["action": "passthrough"]) }
+            dormantRequests.removeAll()
+            outOfViewSince.removeAll()
+            updateHostPoll()
+            return
+        }
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        let locked = Self.lockedFrontBundles.contains(front)
+        let now = ProcessInfo.processInfo.systemUptime
         var still: [PendingRequest] = []
         for req in dormantRequests {
-            let s = sessions.first(where: { $0.key == req.sessionKey }) ?? req.session
-            if settings.autoQuickReply, settings.isEnabled(req.agent),
-               s.map(SessionJumper.isSessionInView) ?? SessionJumper.isAgentFrontmost(req.agent, session: nil) {
+            if !settings.isEnabled(req.agent) {
+                outOfViewSince[req.id] = nil
+                enqueueRequest(req)          // 这家关掉了：交回去
+            } else if isInView(req) {
+                outOfViewSince[req.id] = nil
+                still.append(req)
+            } else if locked {
                 still.append(req)
             } else {
-                enqueueRequest(req)
+                let since = outOfViewSince[req.id] ?? now
+                outOfViewSince[req.id] = since
+                if now - since >= 0.6 {
+                    outOfViewSince[req.id] = nil
+                    enqueueRequest(req)
+                } else {
+                    still.append(req)
+                }
             }
         }
         dormantRequests = still
-        updateDormantPoll()
+        updateHostPoll()
     }
 
-    /// 在 Claude 里换会话不会有「换了应用」的通知：收着请求时每半秒看一眼 Claude 窗口里显示的是哪个会话
-    /// （只在配置文件变了时才真去读）。没有收着的请求就停。
-    private var dormantPoll: Timer?
+    /// 岛上排着、显示着的可收卡片，你又回到了那个会话（它自己的框就在眼前）：收回去。
+    /// 鼠标正在卡片上（面板拿着键盘）、刚换上来的卡片不动。
+    private func reholdInViewRequests() {
+        guard settings.autoQuickReply else { return }
+        var moved: [PendingRequest] = []
+        requestQueue.removeAll { r in
+            guard r.holdable, isInView(r) else { return false }
+            moved.append(r)
+            return true
+        }
+        if let p = pendingRequest, p.holdable, !cardJustSwapped, !(NSApp.keyWindow is IslandPanel), isInView(p) {
+            moved.append(p)
+            advancePendingRequest(byUser: false)
+        }
+        dormantRequests.append(contentsOf: moved)
+    }
 
-    private func updateDormantPoll() {
-        if dormantRequests.isEmpty {
-            dormantPoll?.invalidate()
-            dormantPoll = nil
-        } else if dormantPoll == nil {
+    /// 卡着那家 AI 的卡片（Codex 的批准和提问、Antigravity、PreToolUse 拦下的提问）已经在岛上了，你又去看那个会话：
+    /// 连着 0.8 秒都在看就交回给它，它自己的框出来，在那儿答。交回去以后就不能再弹回岛上了（钩子已经回话）。
+    /// 鼠标正在卡片上（面板拿着键盘）、刚换上来的卡片不动；锁屏时不动。
+    private func releaseBlockingInView() {
+        guard settings.autoQuickReply else { return }
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        guard !Self.lockedFrontBundles.contains(front) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let panelKey = NSApp.keyWindow is IslandPanel
+        func due(_ r: PendingRequest) -> Bool {
+            guard r.blocksHost, r.canReplyDirectly, isInView(r) else { inViewSince[r.id] = nil; return false }
+            let since = inViewSince[r.id] ?? now
+            inViewSince[r.id] = since
+            return now - since >= 0.8
+        }
+        var released: [PendingRequest] = []
+        requestQueue.removeAll { r in
+            guard due(r) else { return false }
+            released.append(r)
+            return true
+        }
+        for r in released {
+            inViewSince[r.id] = nil
+            reply(r.id, ["action": "passthrough"])
+        }
+        if let p = pendingRequest, p.blocksHost {
+            if cardJustSwapped || panelKey {
+                inViewSince[p.id] = nil
+            } else if due(p) {
+                inViewSince[p.id] = nil
+                dismissPendingRequest(passthrough: true, byUser: false)
+            }
+        }
+    }
+
+    /// 岛上（收着、排着、显示着）能被 Claude 自己的框答掉的卡片，交给 hostBinder 认领框。不见了的它记成墓碑。
+    private func syncHostBinder() {
+        let all = dormantRequests + (pendingRequest.map { [$0] } ?? []) + requestQueue
+        var cards: [ClaudeHostBinder.Card] = []
+        var lids: [String: String] = [:]
+        for r in all where r.agent == .claude && r.holdable && r.canReplyDirectly {
+            let lid = hostLocalIds[r.id] ?? {
+                let s = sessions.first(where: { $0.key == r.sessionKey }) ?? r.session
+                return s.flatMap(SessionJumper.claudeLocalId)
+            }()
+            guard let lid else { continue }
+            lids[r.id] = lid
+            cards.append(.init(id: r.id, localId: lid, tool: r.toolName, createdAt: r.createdAt))
+        }
+        hostLocalIds = lids
+        hostBinder.observe(cards, now: Date())
+    }
+
+    /// 你在那家 AI 自己的框里答掉了（Claude 桌面版：读它的日志），对应的卡片收掉，不报「已发送」。
+    /// 哪张卡片对哪个框由 hostBinder 在框出现时认领（见 ClaudeHostBinder）；认领的卡片已经没了就什么都不做。
+    private func resolveAnsweredInHost(_ id: String) {
+        guard let key = (dormantRequests.first { $0.id == id } ?? (pendingRequest?.id == id ? pendingRequest : nil)
+                         ?? requestQueue.first { $0.id == id })?.sessionKey else { return }
+        outOfViewSince[id] = nil
+        if pendingRequest?.id == id {
+            dismissPendingRequest(passthrough: true, byUser: false)
+        } else {
+            reply(id, ["action": "passthrough"])
+            dormantRequests.removeAll { $0.id == id }
+            requestQueue.removeAll { $0.id == id }
+        }
+        clearWaitingIfNoRequests(key)
+    }
+
+    /// 有可收的请求（收着的、排着的、显示着的）时每半秒看一次：
+    /// Claude 的日志里有没有你在它框里答掉的、你现在在看哪个会话（在 Claude 里换会话没有「换了应用」的通知，
+    /// 要看它的配置，只在文件变了时才真去读）。都没了就停。
+    private var hostPoll: Timer?
+
+    private func updateHostPoll() {
+        syncHostBinder()        // 刚收掉的卡片记成墓碑（停表以后就没人记了）
+        let watch: (PendingRequest) -> Bool = { $0.holdable || $0.blocksHost }
+        let any = !dormantRequests.isEmpty || requestQueue.contains(where: watch) || pendingRequest.map(watch) == true
+        if !any {
+            hostPoll?.invalidate()
+            hostPoll = nil
+            outOfViewSince.removeAll()
+            inViewSince.removeAll()
+        } else if hostPoll == nil {
             let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.wakeDormantRequests() }
+                MainActor.assumeIsolated { self?.hostPollTick() }
             }
             t.tolerance = 0.15
             RunLoop.main.add(t, forMode: .common)
-            dormantPoll = t
+            hostPoll = t
+            hostPollTick()
         }
+    }
+
+    private func hostPollTick() {
+        syncHostBinder()
+        let ev = hostPrompts.poll()
+        let now = Date()
+        hostBinder.add(ev.emitted, now: now)
+        for a in ev.answered {
+            if let id = hostBinder.answered(a, now: now) { resolveAnsweredInHost(id) }
+        }
+        reholdInViewRequests()
+        releaseBlockingInView()
+        wakeDormantRequests()       // 里面会调 updateHostPoll
     }
 
     var visibleSessions: [PalSession] {
@@ -237,6 +385,8 @@ final class SessionStore: ObservableObject {
             submitApproval(allow ? .allowOnce : .deny(nil), for: req.id)
             return
         }
+        // 什么都没答（空着按了回车）：不算回复，卡片留着。不然钩子什么也不交回去，那边会一直等着，岛上却说「已发送」。
+        if answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, answersMap?.isEmpty ?? true { return }
         if req.canReplyDirectly {
             var payload: [String: Any] = ["action": "answer", "answer": answer]
             if let answersMap, !answersMap.isEmpty { payload["answers"] = answersMap }
@@ -322,22 +472,32 @@ final class SessionStore: ObservableObject {
     func requestExpired(_ id: String, hungUp: Bool = true) {
         let dormant = dormantRequests.first { $0.id == id }
         dormantRequests.removeAll { $0.id == id }
+        outOfViewSince[id] = nil
+        inViewSince[id] = nil
+        defer { updateHostPoll() }
         let req = dormant ?? (pendingRequest?.id == id ? pendingRequest : requestQueue.first { $0.id == id })
+        // 钩子自己等到 270 秒超时走掉也是「断开」，但那家 AI 的框可能还开着：不当成已经处理掉，会话还算在等你
+        let timedOut = req.map { Date().timeIntervalSince($0.createdAt) >= 260 } ?? false
+        let hungUp = hungUp && !timedOut
         if pendingRequest?.id == id {
             advancePendingRequest(byUser: false)
         } else {
             requestQueue.removeAll { $0.id == id }
         }
         // 已经在别处处理掉了：这个会话不再「等你」（除非它还有别的请求在排队）
-        if hungUp, let key = req?.sessionKey, pendingRequest?.sessionKey != key, !requestQueue.contains(where: { $0.sessionKey == key }),
-           !dormantRequests.contains(where: { $0.sessionKey == key }) {
-            update(key) {
-                guard $0.waiting else { return }
-                $0.waiting = false
-                $0.activity = .thinking
-                $0.activityAt = Date()
-                $0.lastEventAt = Date()
-            }
+        if hungUp, let key = req?.sessionKey { clearWaitingIfNoRequests(key) }
+    }
+
+    /// 这个会话的请求在别处答掉了：岛上也没有它别的请求了，就不再显示「等你」。
+    private func clearWaitingIfNoRequests(_ key: String) {
+        guard pendingRequest?.sessionKey != key, !requestQueue.contains(where: { $0.sessionKey == key }),
+              !dormantRequests.contains(where: { $0.sessionKey == key }) else { return }
+        update(key) {
+            guard $0.waiting else { return }
+            $0.waiting = false
+            $0.activity = .thinking
+            $0.activityAt = Date()
+            $0.lastEventAt = Date()
         }
     }
 
@@ -401,7 +561,8 @@ final class SessionStore: ObservableObject {
             }
             return
         }
-        if maybePopupQuickReply(reqId: reqId, session: session, kind: .permission, event: e, onAllowKind: kind) {
+        if maybePopupQuickReply(reqId: reqId, session: session, kind: .permission, event: e, onAllowKind: kind,
+                                blocksHost: true) {
             setWaiting(key, .antigravity, reason: L("要你批准一条命令", "Approve a command"), suppressBurst: true)
         } else {
             fireToolKind(kind, key: key, agent: .antigravity, session: session)
@@ -557,7 +718,12 @@ final class SessionStore: ObservableObject {
                         // 两边哪边答都行；这里拦住的话，Claude 窗口里就看不到问题了。
                         reply(reqId, ["action": "passthrough"])
                     } else {
-                        maybePopupQuickReply(reqId: reqId, session: sess, kind: .question, event: e)
+                        // PreToolUse 会卡住它：Codex 的 request_user_input、Antigravity 的 ask_question、ExitPlanMode。
+                        // 提问可以在岛上跳过（回一个带说明的拦下）；看计划的不行。
+                        let t = (tool ?? "").lowercased()
+                        maybePopupQuickReply(reqId: reqId, session: sess, kind: .question, event: e,
+                                             canSkip: t == "request_user_input" || t == "ask_question",
+                                             blocksHost: true)
                     }
                 }
             } else {
@@ -597,10 +763,17 @@ final class SessionStore: ObservableObject {
                     : L("要你批准\(tool.map { "：" + $0 } ?? "一个操作")", "Approval needed\(tool.map { ": " + $0 } ?? "")"))
             setWaiting(key, agent, reason: reason, suppressBurst: expectReply)
             if expectReply, let reqId {
-                // Claude 显示自己的批准 / 提问框时钩子是同时跑的（你在它那边答了，它就把钩子断开），所以可以先收着。
+                // Claude 桌面版显示自己的批准 / 提问框时钩子是同时跑的，哪边先答算哪边，所以可以先收着；
+                // 你在它框里答了它不断开钩子，靠读它的日志收卡（见 resolveAnsweredInHost）。
+                // 终端里的 Claude 没有日志可读，-p / SDK 跑的没有框，都不收。
+                // 工作流里的子代理要批准时 Claude 不弹自己的框（日志里也没有）：只能在岛上答，你看着那个会话也照样弹。
+                let noHostDialog = agent == .claude && (e["subagentType"] as? String ?? "").lowercased().contains("workflow")
                 maybePopupQuickReply(reqId: reqId, session: sess, kind: reqKind, event: e,
-                                     holdWhileFrontmost: agent == .claude && event == "PermissionRequest",
-                                     canSkip: agent == .claude && isQuestion)
+                                     holdWhileFrontmost: agent == .claude && event == "PermissionRequest"
+                                        && sess.entrypoint == "claude-desktop" && !noHostDialog,
+                                     canSkip: agent == .claude && isQuestion,
+                                     blocksHost: agent == .codex,
+                                     islandOnly: noHostDialog)
             }
         case "Notification":
             let nt = (e["ntype"] as? String ?? "").lowercased()
@@ -644,14 +817,14 @@ final class SessionStore: ObservableObject {
     @discardableResult
     private func maybePopupQuickReply(reqId: String, session: PalSession, kind: PendingRequestKind, event e: [String: Any],
                                       onAllowKind: String? = nil, holdWhileFrontmost: Bool = false,
-                                      canSkip: Bool = false) -> Bool {
+                                      canSkip: Bool = false, blocksHost: Bool = false, islandOnly: Bool = false) -> Bool {
         guard settings.autoQuickReply, settings.isEnabled(session.agent) else {
             reply(reqId, ["action": "passthrough"])
             return false
         }
         // 你正看着这个会话（Claude 桌面版要窗口里显示的就是它，其他家看软件在不在最前面）：问题就在眼前，不弹卡片打扰。
         // 能收着的先收着，你换到别的会话、应用或桌面时还没答，再弹到岛上；不能收着的直接交回给它。
-        let agentFrontmost = SessionJumper.isSessionInView(session)
+        let agentFrontmost = !islandOnly && SessionJumper.isSessionInView(session, wait: 0.45)
         if agentFrontmost && !holdWhileFrontmost {
             reply(reqId, ["action": "passthrough"])
             return false
@@ -718,14 +891,16 @@ final class SessionStore: ObservableObject {
             approval: approval,
             subagentId: (e["subagentId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             onAllowKind: onAllowKind,
-            canSkip: canSkip
+            canSkip: canSkip,
+            holdable: holdWhileFrontmost,
+            blocksHost: blocksHost && !holdWhileFrontmost
         )
         if agentFrontmost {
             dormantRequests.append(req)
-            updateDormantPoll()
         } else {
             enqueueRequest(req)
         }
+        updateHostPoll()
         return true
     }
 

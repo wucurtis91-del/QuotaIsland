@@ -145,6 +145,74 @@ if event == "Stop" {
     }
 }
 
+// 三家的提问工具：Claude 的 AskUserQuestion、Codex 的 request_user_input（Plan 模式）、Antigravity 的 ask_question。
+let questionTools: Set<String> = ["askuserquestion", "request_user_input", "ask_question"]
+
+struct AskQ {
+    let text: String
+    let header: String
+    let multi: Bool
+    let options: [(label: String, desc: String?)]
+}
+
+/// 把三家提问的参数统一成题目列表：
+///   Claude / Codex：questions 是数组，选项是 {label, description}，多选叫 multiSelect（Codex 没有多选）；
+///   Antigravity：questions 是一段 JSON 文字，选项是字符串数组，多选叫 is_multi_select。
+func askQuestions(_ input: [String: Any]?) -> [AskQ] {
+    guard let input else { return [] }
+    var raw: [[String: Any]] = []
+    if let arr = input["questions"] as? [[String: Any]] {
+        raw = arr
+    } else if let s = input["questions"] as? String, let d = s.data(using: .utf8),
+              let arr = (try? JSONSerialization.jsonObject(with: d)) as? [[String: Any]] {
+        raw = arr
+    }
+    return raw.compactMap { q in
+        guard let text = q["question"] as? String, !text.isEmpty else { return nil }
+        var opts: [(label: String, desc: String?)] = []
+        if let os = q["options"] as? [[String: Any]] {
+            for o in os { if let l = o["label"] as? String, !l.isEmpty { opts.append((l, o["description"] as? String)) } }
+        } else if let os = q["options"] as? [String] {
+            for l in os where !l.isEmpty { opts.append((l, nil)) }
+        }
+        let multi = (q["multiSelect"] as? Bool) ?? (q["is_multi_select"] as? Bool) ?? false
+        return AskQ(text: text, header: (q["header"] as? String) ?? "", multi: multi, options: opts)
+    }
+}
+
+/// 岛上的回答（选项是截短过的）对回题目和选项原文；只打了字没逐题答的，算第一题的答案。
+func islandAnswers(_ resp: [String: Any], _ qs: [AskQ]) -> [(q: AskQ, picks: [String], many: Bool)] {
+    let picked = (resp["answers"] as? [String: Any]) ?? [:]
+    func original(_ label: String, in q: AskQ) -> String {
+        q.options.first { $0.label == label || oneLine($0.label, 64) == label }?.label ?? label
+    }
+    var out: [(q: AskQ, picks: [String], many: Bool)] = []
+    for q in qs.prefix(4) {
+        guard let v = picked[oneLine(q.text, 180)] ?? picked[q.text] else { continue }
+        if let arr = v as? [String], !arr.isEmpty {
+            out.append((q, arr.map { original($0, in: q) }, true))
+        } else if let one = v as? String, !one.isEmpty {
+            out.append((q, [original(one, in: q)], false))
+        }
+    }
+    let typed = ((resp["answer"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if out.isEmpty, !typed.isEmpty, let first = qs.first { out.append((first, [typed], false)) }
+    return out
+}
+
+/// 不能直接回答提问的钩子（Codex、Antigravity 的 PreToolUse 只能拦下）：拦下时说明的话，让它照你的回答接着做。
+func answeredReason(_ answers: [(q: AskQ, picks: [String], many: Bool)], agyStyle: Bool) -> String {
+    let lines = answers.enumerated().map { i, a -> String in
+        let picks = a.picks.joined(separator: "、")
+        return agyStyle ? "Q\(i + 1)「\(oneLine(a.q.text, 120))」→ A\(i + 1): \(picks)"
+                        : "「\(oneLine(a.q.text, 120))」→ \(picks)"
+    }
+    return "用户已在 QuotaIsland 灵动岛回答了你的提问（这次提问没在界面里显示）：" + lines.joined(separator: "；")
+        + "。请直接按这个回答继续，不要再问一遍。"
+}
+
+let skippedReason = "用户在 QuotaIsland 灵动岛跳过了这个问题，没有选任何一项。请按你自己的判断继续，真要用户决定时再问。"
+
 // 工具输入：摘取小信号，以及 AskUserQuestion / PermissionRequest 的展示信息。
 let rawToolInput = (payload["tool_input"] ?? payload["toolInput"] ?? agyToolCall?["args"]) as? [String: Any]
 if let input = rawToolInput {
@@ -205,30 +273,24 @@ if let input = rawToolInput {
         }
     }
 
-    // 提取 AskUserQuestion 的全部 1~4 道题、标题、选项、说明和多选标记（对齐 Coucou AskQuestion.swift）
-    if toolLower == "askuserquestion" || toolLower == "ask_question" {
-        if let questions = input["questions"] as? [[String: Any]], !questions.isEmpty {
+    // 提取提问工具的全部 1~4 道题、标题、选项、说明和多选标记（三家的格式见 askQuestions）
+    if questionTools.contains(toolLower) {
+        let questions = askQuestions(input)
+        if !questions.isEmpty {
             var parsedQs: [[String: Any]] = []
             for q in questions.prefix(4) {
-                guard let qText = q["question"] as? String, !qText.isEmpty else { continue }
                 var qObj: [String: Any] = [
-                    "question": oneLine(qText, 180),
-                    "header": oneLine((q["header"] as? String) ?? "", 20),
-                    "multiSelect": (q["multiSelect"] as? Bool) ?? false
+                    "question": oneLine(q.text, 180),
+                    "header": oneLine(q.header, 20),
+                    "multiSelect": q.multi
                 ]
-                if let opts = q["options"] as? [[String: Any]] {
-                    var parsedOpts: [[String: Any]] = []
-                    for o in opts.prefix(4) {
-                        if let lbl = o["label"] as? String, !lbl.isEmpty {
-                            var item: [String: Any] = ["label": oneLine(lbl, 64)]
-                            if let desc = o["description"] as? String, !desc.isEmpty {
-                                item["description"] = oneLine(desc, 100)
-                            }
-                            parsedOpts.append(item)
-                        }
-                    }
-                    if !parsedOpts.isEmpty { qObj["options"] = parsedOpts }
+                var parsedOpts: [[String: Any]] = []
+                for o in q.options.prefix(4) {
+                    var item: [String: Any] = ["label": oneLine(o.label, 64)]
+                    if let desc = o.desc, !desc.isEmpty { item["description"] = oneLine(desc, 100) }
+                    parsedOpts.append(item)
                 }
+                if !parsedOpts.isEmpty { qObj["options"] = parsedOpts }
                 parsedQs.append(qObj)
             }
             if !parsedQs.isEmpty {
@@ -248,7 +310,10 @@ func clip(_ s: String, _ n: Int) -> String {
     let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
     return t.count > n ? String(t.prefix(n)) + "…" : t
 }
-let isApprovalEvent = event == "PermissionRequest" || (agent == "antigravity" && event == "PreToolUse" && interactiveFlag)
+// 顶层代码按顺序执行：toolLower 要在第一次用到之前算好
+let toolLower = (toolName ?? "").lowercased()
+let isApprovalEvent = (event == "PermissionRequest" && !questionTools.contains(toolLower))
+    || (agent == "antigravity" && event == "PreToolUse" && interactiveFlag && !questionTools.contains(toolLower))
 if isApprovalEvent {
     var d: [String: Any] = [:]
     let input = rawToolInput ?? [:]
@@ -320,8 +385,11 @@ if isApprovalEvent {
 }
 
 // 避免 PreToolUse 的 "" 通配符和 AskUserQuestion 专用钩子重复触发两次
-let toolLower = (toolName ?? "").lowercased()
 if agent == "claude" && event == "PreToolUse" && toolLower == "askuserquestion" && !interactiveFlag {
+    exit(0)
+}
+// Codex 同理：request_user_input 另有一组带 --interactive 的 PreToolUse
+if agent == "codex" && event == "PreToolUse" && toolLower == "request_user_input" && !interactiveFlag {
     exit(0)
 }
 
@@ -334,12 +402,12 @@ func emit(_ obj: [String: Any]) {
 
 // 要等你在岛上回复的钩子（装的时候带 --interactive，超时 300 秒）：
 //   Claude Code：PermissionRequest、Elicitation、AskUserQuestion
-//   Codex：PermissionRequest
-//   Antigravity：PreToolUse（run_command）
+//   Codex：PermissionRequest、request_user_input 的 PreToolUse
+//   Antigravity：PreToolUse（run_command、ask_question）
 let isInteractive = interactiveFlag && (
     (agent == "claude" && (event == "PermissionRequest" || event == "Elicitation"
                            || (event == "PreToolUse" && toolLower == "askuserquestion")))
-    || (agent == "codex" && event == "PermissionRequest")
+    || (agent == "codex" && (event == "PermissionRequest" || (event == "PreToolUse" && toolLower == "request_user_input")))
     || (agent == "antigravity" && event == "PreToolUse")
 )
 
@@ -354,6 +422,18 @@ if isInteractive {
 
     if agent == "antigravity" {
         // Antigravity：{"decision": "allow" | "deny", "reason": …}；没回答就输出空对象，交回它自己的规则处理。
+        // ask_question：钩子只能拦下，拦下时把你的回答写在 reason 里交给它
+        if questionTools.contains(toolLower), action == "answer" || action == "skip", let resp {
+            let answers = islandAnswers(resp, askQuestions(rawToolInput))
+            if action == "skip" {
+                emit(["decision": "deny", "reason": skippedReason])
+            } else if !answers.isEmpty {
+                emit(["decision": "deny", "reason": answeredReason(answers, agyStyle: true)])
+            } else {
+                emit([:])
+            }
+            exit(0)
+        }
         switch action {
         case "allow", "allowAlways":
             emit(["decision": "allow"])
@@ -422,27 +502,16 @@ if isInteractive {
         exit(0)
     }
 
-    if agent == "claude", event == "PreToolUse", toolLower == "askuserquestion", action == "answer", let resp {
-        let answer = (resp["answer"] as? String) ?? ""
-        let answersMap = resp["answers"] as? [String: Any]
-        if !answer.isEmpty || (answersMap?.isEmpty == false) {
-            let summaryText: String
-            if let map = answersMap, !map.isEmpty {
-                let parts = map.map { k, v -> String in
-                    if let arr = v as? [String] { return "\(k) → \(arr.joined(separator: "、"))" }
-                    return "\(k) → \(v)"
-                }
-                summaryText = parts.joined(separator: "；")
-            } else {
-                summaryText = answer
-            }
-            emit([
-                "hookSpecificOutput": [
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": "用户已在 QuotaIsland 跨桌面小窗直接完成回答：\(summaryText)。请直接采纳这些回答继续推进，不要重复提问。"
-                ]
-            ])
+    // Claude（旧版走 PreToolUse 时）、Codex 的 request_user_input：PreToolUse 只能拦下，拦下时把回答写在理由里。
+    if agent == "claude" || agent == "codex", event == "PreToolUse", questionTools.contains(toolLower),
+       action == "answer" || action == "skip", let resp {
+        let answers = islandAnswers(resp, askQuestions(rawToolInput))
+        let reason: String? = action == "skip" ? skippedReason
+            : (answers.isEmpty ? nil : answeredReason(answers, agyStyle: false))
+        if let reason {
+            emit(["hookSpecificOutput": ["hookEventName": "PreToolUse",
+                                         "permissionDecision": "deny",
+                                         "permissionDecisionReason": reason]])
         }
     }
     exit(0)

@@ -38,7 +38,7 @@ enum Activity: String, CaseIterable {
     /// 工具名 → 动画。
     static func forTool(_ raw: String) -> Activity {
         let t = raw.lowercased()
-        if ["askuserquestion", "ask_question", "exitplanmode"].contains(t) { return .waiting }
+        if ["askuserquestion", "ask_question", "request_user_input", "exitplanmode"].contains(t) { return .waiting }
         if t == "task" || t == "agent" || t.contains("spawn") || t.contains("subagent") { return .subagent }
         if t.contains("claude-in-chrome") || t.contains("claude_browser") || t.contains("computer-use")
             || t.contains("browser") || t.contains("playwright") { return .browsing }
@@ -195,6 +195,11 @@ struct PendingRequest: Identifiable, Equatable {
     var onAllowKind: String? = nil
     /// 能在岛上「跳过」的提问（Claude 的 AskUserQuestion 走 PermissionRequest 时，回一个带说明的拒绝，和它自己的「跳过」一样）。
     var canSkip: Bool = false
+    /// 你正看着那个会话时可以先收着不弹（那家 AI 自己的框和钩子同时在，哪边先答算哪边）；你回到那个会话时还能收回去。
+    var holdable: Bool = false
+    /// 钩子一直卡着那家 AI，它自己的框要等钩子回话才出来（Codex 的批准和提问、Antigravity、PreToolUse 拦下的提问）。
+    /// 这种不能收着；卡片已经在岛上了，你又去看那个会话时就交回给它，让它自己的框出来（见 SessionStore.releaseBlockingInView）。
+    var blocksHost: Bool = false
 }
 
 /// 审批卡片上要给你看的东西。都来自钩子当场传来的工具参数，只在内存里。

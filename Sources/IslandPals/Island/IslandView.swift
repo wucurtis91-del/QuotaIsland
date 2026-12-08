@@ -2626,7 +2626,11 @@ struct QuickReplyView: View {
                                     .fill(Pal.well)
                                     .overlay(Capsule().strokeBorder(Pal.line, lineWidth: 0.5))
                             )
-                            .onSubmit { submitCustomOrNext(in: q) }
+                            .onSubmit {
+                                // 空着按回车不算：和「发送」按钮一样，打了字或勾了多选才交
+                                let typed = !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                if typed || (q.multiSelect && !picked.isEmpty) { submitCustomOrNext(in: q) }
+                            }
 
                         let canSubmit = !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             || (q.multiSelect && !picked.isEmpty) || defaultId != nil

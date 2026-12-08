@@ -249,19 +249,86 @@ enum SessionJumper {
     /// 你是不是正看着这个会话（决定岛上要不要弹卡片）。
     /// Claude 桌面版的会话：Claude 在最前面，并且它窗口里（主窗口或分屏）显示的正是这个会话；
     /// 在 Claude 里看着别的会话时不算，这个会话的问题、批准照样弹到岛上。读不到 Claude 的配置时退回只看 Claude 在不在最前面。
-    /// 其他会话（终端里的 Claude、Codex、Antigravity）按那家软件在不在最前面算。
-    static func isSessionInView(_ s: PalSession) -> Bool {
+    /// Antigravity：它在最前面，并且 Hub 窗口里开着的正是这段对话（看它调试端口上的页面地址 /c/<id>）；
+    /// 在首页或别的对话里不算。读不到调试端口时退回只看它在不在最前面。
+    /// 其他会话（终端、VS Code 里的 Claude、Codex）按承载它的那个软件在不在最前面算；
+    /// 那家自己的桌面版在最前面不算（问题在终端里，不在桌面版里）。
+    /// - Parameter wait: 要读 Antigravity 页面、手上又没有新的结果时，最多等多久（秒）；0 = 用上次的结果，后台去刷新。
+    static func isSessionInView(_ s: PalSession, wait: TimeInterval = 0) -> Bool {
+        // -p / SDK 跑的 Claude 没有自己的框：你看着哪儿都没用，问题只能在岛上答
+        if s.agent == .claude, let ep = s.entrypoint, ep.hasPrefix("sdk") { return false }
         guard isAgentFrontmost(s.agent, session: s) else { return false }
+        // 那个应用在前面，但这个桌面上没有它的窗口（换到了一个空桌面）：不算在看
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              hasOnScreenWindow(pids: [front.processIdentifier]) else { return false }
+        if hostedOutsideAgentApp(s, front: front.bundleIdentifier ?? "") { return false }
+        // agy 命令行跑在终端里时，最前面的是终端，不看 Antigravity 窗口里开着哪段对话
+        if s.agent == .antigravity, isAgentApp(.antigravity, (front.bundleIdentifier ?? "").lowercased()) {
+            let ids = [s.rootSessionId, s.sessionId].compactMap { $0 }.filter(isConversationId)
+            guard !ids.isEmpty else { return true }
+            switch agyShownConversation(wait: wait) {
+            case .unknown: return true
+            case .noConversation: return false
+            case .conversation(let shown): return ids.contains(shown)
+            }
+        }
         guard s.agent == .claude,
               NSWorkspace.shared.frontmostApplication?.bundleIdentifier == claudeBundle,
               let id = claudeLocalId(s) else { return true }
-        guard let shown = claudeVisibleSessionIds() else { return true }
-        return shown.contains(id)
+        // 先看 Claude 日志里它自己记的「开着哪个会话」：在 Chat、新会话页这些地方配置里的会话还留着，日志里是 null。
+        // 开着的是别的会话时，这个会话还可能在分屏里，再看配置。
+        switch ClaudeHostPrompts.shared.currentFocus() {
+        case .session(let f) where f == id:
+            return true
+        case .none:
+            return false
+        case .session(let f):
+            // 分屏：这个会话在旁边的窗格里，或者它在主窗格、你点着的是旁边的窗格。
+            // 不单看主窗格：刚换会话时配置要晚一秒才更新，主窗格还写着上一个会话。
+            guard let panes = claudePanes() else { return false }
+            return panes.extras.contains(id) || (panes.primary == id && panes.extras.contains(f))
+        case .unknown:
+            guard let shown = claudeVisibleSessionIds() else { return true }
+            return shown.contains(id)
+        }
+    }
+
+    /// 最前面的是那家自己的桌面版，但这个会话明明跑在别处（终端、VS Code 等）：
+    /// isAgentFrontmost 会因为「那家的软件在前面」算它在前面，这里排除掉。
+    static func hostedOutsideAgentApp(_ s: PalSession, front: String) -> Bool {
+        let front = front.lowercased()
+        guard isAgentApp(s.agent, front) else { return false }
+        let hasTerminal = !(s.termProgram ?? "").isEmpty || (s.tty.map(isValidTTY) ?? false)
+        if s.agent == .claude {
+            if s.entrypoint == "claude-desktop" { return false }
+            // 在 Claude 桌面版自带的终端窗格里跑的命令行 Claude（TERM_PROGRAM=claude-desktop）：
+            // 那个窗格不一定开着，不能因为 Claude 在前面就算你在看
+            if hasTerminal { return true }
+        }
+        let host = (s.hostBundleId ?? "").lowercased()
+        if !host.isEmpty { return !isAgentApp(s.agent, host) }
+        // 不知道宿主：有终端的迹象才算在别处
+        return hasTerminal
+    }
+
+    /// 是不是那家自己的桌面版（bundle id 已转小写）。
+    private static func isAgentApp(_ agent: AgentKind, _ bid: String) -> Bool {
+        switch agent {
+        case .claude: return bid == claudeBundle.lowercased()
+        case .codex: return bid == codexBundle.lowercased()
+        case .antigravity: return agyBundles.contains { $0.lowercased() == bid } || bid.contains("antigravity")
+        }
     }
 
     /// Claude 配置里记着的、窗口里正显示的会话：主窗口的 lastPrimaryCodeSession，加上分屏（extraPanesByMode）里出现的会话。
     /// 拿不到主窗口那一项时返回 nil（交给调用方退回旧判断）。
     static func claudeVisibleSessionIds(fromConfig data: Data) -> Set<String>? {
+        guard let p = claudePanes(fromConfig: data), let primary = p.primary else { return nil }
+        return p.extras.union([primary])
+    }
+
+    /// Claude 配置里的窗格：主窗格的会话（JSON 里是 null 时为 nil）和分屏里的其他会话。读不出来（写到一半等）返回 nil。
+    static func claudePanes(fromConfig data: Data) -> (primary: String?, extras: Set<String>)? {
         func object(_ x: Any?) -> [String: Any]? {
             if let d = x as? [String: Any] { return d }
             if let s = x as? String, let d = s.data(using: .utf8),
@@ -272,45 +339,50 @@ enum SessionJumper {
               let prefs = object(root["preferences"]),
               let epitaxy = object(prefs["epitaxyPrefs"]),
               let pane = object(epitaxy["desktop-frame.paneStore.v1"]),
-              let state = object(pane["state"]),
-              let primary = object(state["lastPrimaryCodeSession"]),
-              let id = primary["id"] as? String, isClaudeLocalId(id) else { return nil }
-        var ids: Set<String> = [id]
-        // 分屏的结构没有文档，不按字段解析：把它整个转成文字，找里面的 local_ id。
+              let state = object(pane["state"]) else { return nil }
+        let primary = (object(state["lastPrimaryCodeSession"])?["id"] as? String).flatMap { isClaudeLocalId($0) ? $0 : nil }
+        var ids: Set<String> = []
+        // 分屏的结构没有文档，不按字段解析：把它整个转成文字，找里面的 local_ id（和云端会话的 session_ id）。
         if let extra = state["extraPanesByMode"] {
             var text = extra as? String
             if text == nil, JSONSerialization.isValidJSONObject(extra),
                let d = try? JSONSerialization.data(withJSONObject: extra) {
                 text = String(data: d, encoding: .utf8)
             }
-            if let text, let re = try? NSRegularExpression(pattern: "local_[A-Za-z0-9-]{1,64}") {
+            if let text, let re = try? NSRegularExpression(pattern: "local_[A-Za-z0-9-]{1,64}|session_[A-Za-z0-9]{1,64}") {
                 for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
                     if let r = Range(m.range, in: text) { ids.insert(String(text[r])) }
                 }
             }
         }
-        return ids
+        return (primary, ids)
     }
 
     /// 读配置有缓存：文件没变（修改时间、大小都一样）就用上次的结果。岛上收着请求时每半秒问一次。
     private static let visibleLock = NSLock()
-    private static var visibleCache: (stamp: FileStamp, ids: Set<String>?)?
+    private static var visibleCache: (stamp: FileStamp, panes: (primary: String?, extras: Set<String>))?
 
-    private static func claudeVisibleSessionIds() -> Set<String>? {
+    private static func claudePanes() -> (primary: String?, extras: Set<String>)? {
         guard let stamp = fileStamp(claudeConfigPath) else { return nil }
         visibleLock.lock()
-        if let c = visibleCache, c.stamp == stamp { visibleLock.unlock(); return c.ids }
+        if let c = visibleCache, c.stamp == stamp { visibleLock.unlock(); return c.panes }
         visibleLock.unlock()
         // Claude 正写到一半时读不出来：先用上次读到的，不记缓存，下一次再读
         guard let data = FileManager.default.contents(atPath: claudeConfigPath),
-              let ids = claudeVisibleSessionIds(fromConfig: data) else {
+              let panes = claudePanes(fromConfig: data) else {
             visibleLock.lock(); defer { visibleLock.unlock() }
-            return visibleCache?.ids
+            return visibleCache?.panes
         }
         visibleLock.lock()
-        visibleCache = (stamp, ids)
+        visibleCache = (stamp, panes)
         visibleLock.unlock()
-        return ids
+        return panes
+    }
+
+    /// 日志里还没读到「开着哪个会话」时的退路：只看配置。主窗格是 null（不在 Code 会话里）时只算分屏里的。
+    private static func claudeVisibleSessionIds() -> Set<String>? {
+        guard let p = claudePanes() else { return nil }
+        return p.extras.union(p.primary.map { [$0] } ?? [])
     }
 
     // MARK: - Claude 桌面版
@@ -739,6 +811,55 @@ enum SessionJumper {
             return HubPage(wsURL: ws, pageURL: page)
         }
         return nil
+    }
+
+    /// Antigravity 窗口里开着哪段对话。
+    enum AgyShown: Equatable {
+        /// 读不到（没有调试端口、请求失败）
+        case unknown
+        /// 在首页之类，没开对话
+        case noConversation
+        case conversation(String)
+    }
+
+    /// 只看 Hub 页面的地址（路径部分），不读、不记地址里的其他东西。
+    static func agyShown(fromPageURL url: URL) -> AgyShown {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        if parts.count >= 2, parts[0] == "c", isConversationId(parts[1]) { return .conversation(parts[1]) }
+        return .noConversation
+    }
+
+    private static let agyViewLock = NSLock()
+    private static var agyViewCache: (at: TimeInterval, shown: AgyShown)?
+    private static var agyViewRefreshing = false
+    private static let agyViewQueue = DispatchQueue(label: "islandpals.agy-view", qos: .userInitiated)
+
+    /// 读 Antigravity 开着哪段对话：0.8 秒内读过就用上次的；否则在后台读一次（只连 127.0.0.1），最多等 wait 秒。
+    static func agyShownConversation(wait: TimeInterval) -> AgyShown {
+        let now = ProcessInfo.processInfo.systemUptime
+        agyViewLock.lock()
+        let cached = agyViewCache
+        let fresh = cached.map { now - $0.at < 0.8 } ?? false
+        let start = !fresh && !agyViewRefreshing
+        if start { agyViewRefreshing = true }
+        agyViewLock.unlock()
+        if fresh, let c = cached { return c.shown }
+        guard start else { return cached?.shown ?? .unknown }
+        let sem = DispatchSemaphore(value: 0)
+        agyViewQueue.async {
+            let v = agyHubPage(timeout: 0.4).map { agyShown(fromPageURL: $0.pageURL) } ?? .unknown
+            agyViewLock.lock()
+            agyViewCache = (ProcessInfo.processInfo.systemUptime, v)
+            agyViewRefreshing = false
+            agyViewLock.unlock()
+            sem.signal()
+        }
+        if wait > 0, sem.wait(timeout: .now() + wait) == .success {
+            agyViewLock.lock()
+            defer { agyViewLock.unlock() }
+            return agyViewCache?.shown ?? .unknown
+        }
+        return cached?.shown ?? .unknown
     }
 
     /// 仅向本机回环 WebSocket 发送单条切会话脚本，严格在 timeout 内结束。

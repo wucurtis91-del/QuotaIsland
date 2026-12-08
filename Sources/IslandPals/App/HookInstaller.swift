@@ -466,6 +466,14 @@ enum HookSpec {
             if event == "PermissionRequest" {
                 return [group(matcher: nil, [hook(command(bin: bin, ["codex"], interactive: true), timeout: 300)])]
             }
+            if event == "PreToolUse" {
+                // Plan 模式的提问（request_user_input）要等你在岛上回答，给 300 秒；其余工具 5 秒快速返回。
+                // 新的一组放在后面：原来那组的位置不变，Codex 按位置记的信任还认。
+                return [
+                    group(matcher: nil, [hook(command(bin: bin, ["codex"]), timeout: 5)]),
+                    group(matcher: "request_user_input", [hook(command(bin: bin, ["codex"], interactive: true), timeout: 300)]),
+                ]
+            }
             return [group(matcher: nil, [hook(command(bin: bin, ["codex"]), timeout: 5)])]
         case .antigravity:
             return []
@@ -478,7 +486,9 @@ enum HookSpec {
             HookJSONMember("PreInvocation", .array([hook(command(bin: bin, ["antigravity", "PreInvocation"]), timeout: 5)])),
             HookJSONMember("Stop", .array([hook(command(bin: bin, ["antigravity", "Stop"]), timeout: 5)])),
             HookJSONMember("PreToolUse", .array([
-                group(matcher: "run_command", [hook(command(bin: bin, ["antigravity", "PreToolUse"], interactive: true), timeout: 300)]),
+                // 命令批准和提问（ask_question）都要等你在岛上处理
+                group(matcher: "run_command|ask_question",
+                      [hook(command(bin: bin, ["antigravity", "PreToolUse"], interactive: true), timeout: 300)]),
             ])),
         ])
     }
@@ -555,20 +565,16 @@ enum HookTransform {
             let existing = hooks.value(for: ev)
             var groups: [HookJSON] = []
             var removedHere = false
-            var firstOurs: Int?
+            var slots: [Int] = []
             if let existing {
                 // 不是数组的别人的事件，原样不动
                 guard case .array(let arr) = existing else { continue }
-                (groups, removedHere, firstOurs) = strip(arr)
+                (groups, removedHere, slots) = strip(arr)
             }
             if !remove && events.contains(ev) {
-                // 原来有我们的组：新的放回第一组原来的位置，别人的组位置都不变（Codex 按位置记信任）；原来没有才加在最后。
-                let spec = HookSpec.groups(for: agent, event: ev, bin: bin)
-                if let firstOurs {
-                    groups.insert(contentsOf: spec, at: firstOurs)
-                } else {
-                    groups += spec
-                }
+                // 新的组一个个放回我们原来那些组的位置，多出来的加在最后：别人的组位置都不变（Codex 按位置记信任）。
+                // 原来一组、现在两组（Codex 的 PreToolUse）时，第二组加在最后，不把后面别人的组往后挤。
+                groups = place(HookSpec.groups(for: agent, event: ev, bin: bin), into: groups, slots: slots)
             }
             removedAny = removedAny || removedHere
             if !groups.isEmpty {
@@ -587,11 +593,11 @@ enum HookTransform {
 
     /// 从一个事件的组列表里去掉我们的钩子；只剩我们的组整个去掉，别人的组和看不懂的东西原样保留。
     /// 和别人的钩子混在一组时只去掉我们那条，组留在原位。
-    /// firstOurs：第一个整组去掉的（全是我们的）组原来的位置，新组插回这里；没有这样的组就是 nil。
-    static func strip(_ groups: [HookJSON]) -> (groups: [HookJSON], removed: Bool, firstOurs: Int?) {
+    /// slots：每个整组去掉的（全是我们的）组在剩下的列表里该插回的位置（从小到大），新组按顺序插回这些位置。
+    static func strip(_ groups: [HookJSON]) -> (groups: [HookJSON], removed: Bool, slots: [Int]) {
         var out: [HookJSON] = []
         var removed = false
-        var firstOurs: Int?
+        var slots: [Int] = []
         for g in groups {
             if case .object(var obj) = g, let hooks = obj.value(for: "hooks")?.arrayValue {
                 let rest = hooks.filter { !isOurs($0) }
@@ -600,15 +606,25 @@ enum HookTransform {
                     if !rest.isEmpty {
                         obj.set("hooks", .array(rest))
                         out.append(.object(obj))
-                    } else if firstOurs == nil {
-                        firstOurs = out.count
+                    } else {
+                        slots.append(out.count)
                     }
                     continue
                 }
             }
             out.append(g)
         }
-        return (out, removed, firstOurs)
+        return (out, removed, slots)
+    }
+
+    /// 把新组放回 slots 记下的位置（第 i 组插在 slots[i] + i，前面已经插进去 i 组），多出来的加在最后。
+    /// 原来的布局原样还原，别人的组的序号不变。
+    static func place(_ spec: [HookJSON], into groups: [HookJSON], slots: [Int]) -> [HookJSON] {
+        var out = groups
+        for (i, g) in spec.enumerated() {
+            if i < slots.count { out.insert(g, at: min(out.count, slots[i] + i)) } else { out.append(g) }
+        }
+        return out
     }
 
     /// 配置里我们的条目（规范写法，用来和应该写的比较）。

@@ -177,6 +177,37 @@ DispatchQueue.global().async {
     check(pa?["patch"] != nil && pa?["command"] == nil, "Codex apply_patch → 当补丁展示")
     check(t.out.isEmpty, "Codex 放行 → 不打印")
 
+    // Codex 的 request_user_input（Plan 模式里问你）：PreToolUse 只能拦下，回答写在理由里
+    let codexQ: [String: Any] = ["session_id": "rt-codex", "hook_event_name": "PreToolUse", "tool_name": "request_user_input",
+                                 "tool_input": ["questions": [["id": "keys", "header": "快捷键", "question": "用哪套快捷键？",
+                                                               "options": [["label": "⌥⌘ 系列", "description": "推荐"],
+                                                                           ["label": "⌃⌘ 系列", "description": "备选"]]]]],
+                                 "cwd": "/tmp/p", "turn_id": "1"]
+    let codexQArgs = ["codex", "PreToolUse", "--interactive"]
+    t = roundTrip(codexQArgs, codexQ, reply: ["action": "answer", "answer": "", "answers": ["用哪套快捷键？": "⌃⌘ 系列"]])
+    let cqs = t.event?["questions"] as? [[String: Any]]
+    check(t.event?["expectReply"] as? Bool == true && cqs?.count == 1 && (cqs?.first?["options"] as? [Any])?.count == 2,
+          "Codex 提问：等回话，题目和两个选项都到岛上")
+    check(t.event?["approval"] == nil, "Codex 提问：不当批准")
+    var hs = json(t.out)?["hookSpecificOutput"] as? [String: Any]
+    check(hs?["hookEventName"] as? String == "PreToolUse" && hs?["permissionDecision"] as? String == "deny"
+          && (hs?["permissionDecisionReason"] as? String ?? "").contains("⌃⌘ 系列"),
+          "Codex 提问答了 → PreToolUse deny，理由里带你的回答")
+    t = roundTrip(codexQArgs, codexQ, reply: ["action": "skip"])
+    hs = json(t.out)?["hookSpecificOutput"] as? [String: Any]
+    check(hs?["permissionDecision"] as? String == "deny" && (hs?["permissionDecisionReason"] as? String ?? "").contains("跳过"),
+          "Codex 提问跳过 → deny + 说明")
+    t = roundTrip(codexQArgs, codexQ, reply: ["action": "passthrough"])
+    check(t.out.isEmpty, "Codex 提问放行 → 不打印，它自己的提问框出来")
+    // 同一次提问，不带 --interactive 的那组钩子也会跑：它不报事件，免得岛上算两次
+    do {
+        let r = startHook(["codex", "PreToolUse"], codexQ)
+        let out = finish(r)
+        let got = box.sem.wait(timeout: .now() + 1) == .success
+        if got { box.lock.lock(); box.events.removeFirst(); box.lock.unlock() }
+        check(!got && out.isEmpty, "Codex 提问的普通那组钩子：不报事件、不打印")
+    }
+
     // Antigravity：PreToolUse run_command
     let agyPre: [String: Any] = ["conversationId": "rt-agy", "hookEventName": "PreToolUse", "cwd": "/tmp/a",
                                  "toolCall": ["id": "1", "name": "run_command", "args": ["CommandLine": "npm run build", "Cwd": "/tmp/a"]]]
@@ -188,6 +219,24 @@ DispatchQueue.global().async {
     check(json(t.out)?["decision"] as? String == "deny" && (json(t.out)?["reason"] as? String ?? "").contains("换个命令"), "Antigravity 拒绝 → deny + reason")
     t = roundTrip(agyArgs, agyPre, reply: ["action": "passthrough"])
     check(t.out == "{}", "Antigravity 放行 → {}（交回它自己判断）")
+
+    // Antigravity 的 ask_question：questions 是一段 JSON 字符串，选项是纯文字
+    var agyQ = agyPre
+    agyQ["toolCall"] = ["id": "5", "name": "ask_question",
+                        "args": ["questions": #"[{"question":"先做哪个？","options":["A 方案","B 方案"],"is_multi_select":false},{"question":"顺便改哪些？","options":["README","海报"],"is_multi_select":true}]"#]]
+    t = roundTrip(agyArgs, agyQ, reply: ["action": "answer", "answer": "",
+                                         "answers": ["先做哪个？": "B 方案", "顺便改哪些？": ["README", "海报"]]])
+    let aqs = t.event?["questions"] as? [[String: Any]]
+    check(aqs?.count == 2 && aqs?.last?["multiSelect"] as? Bool == true && t.event?["approval"] == nil,
+          "Antigravity 提问：两道题、多选标记到岛上，不当批准")
+    let ar = json(t.out)?["reason"] as? String ?? ""
+    check(json(t.out)?["decision"] as? String == "deny" && ar.contains("A1: B 方案") && ar.contains("A2: README、海报"),
+          "Antigravity 提问答了 → deny，reason 里按 A1/A2 带回答")
+    t = roundTrip(agyArgs, agyQ, reply: ["action": "skip"])
+    check(json(t.out)?["decision"] as? String == "deny" && (json(t.out)?["reason"] as? String ?? "").contains("跳过"),
+          "Antigravity 提问跳过 → deny + 说明")
+    t = roundTrip(agyArgs, agyQ, reply: ["action": "passthrough"])
+    check(t.out == "{}", "Antigravity 提问放行 → {}（它自己的提问框出来）")
 
     // 超长命令：标记被截断
     var longPre = agyPre

@@ -87,9 +87,13 @@ def spec_groups(agent, ev, b):
         if ev in ("PermissionRequest", "Elicitation"):
             return [{"matcher": "", "hooks": [hook(cmd(b, "claude", interactive=True), 300)]}]
         return [{"matcher": "", "hooks": [hook(cmd(b, "claude"), 5)]}]
-    # Codex 的组不带 matcher
+    # Codex 的组不带 matcher（只有接 request_user_input 的那组带）
     if ev == "PermissionRequest":
         return [{"hooks": [hook(cmd(b, "codex", interactive=True), 300)]}]
+    if ev == "PreToolUse":
+        # Plan 模式的提问要等你在岛上回答；新的一组放后面，原来那组的位置不变（Codex 按位置记信任）
+        return [{"hooks": [hook(cmd(b, "codex"), 5)]},
+                {"matcher": "request_user_input", "hooks": [hook(cmd(b, "codex", interactive=True), 300)]}]
     return [{"hooks": [hook(cmd(b, "codex"), 5)]}]
 
 
@@ -97,7 +101,7 @@ def agy_group(b):
     return {
         "PreInvocation": [hook(cmd(b, "antigravity", "PreInvocation"), 5)],
         "Stop": [hook(cmd(b, "antigravity", "Stop"), 5)],
-        "PreToolUse": [{"matcher": "run_command",
+        "PreToolUse": [{"matcher": "run_command|ask_question",
                         "hooks": [hook(cmd(b, "antigravity", "PreToolUse", interactive=True), 300)]}],
     }
 
@@ -110,8 +114,8 @@ def is_ours(h):
 
 def strip_groups(groups):
     """去掉我们的钩子；只剩我们的组整个去掉，别人的组和看不懂的东西原样保留；混在一组时只去掉我们那条。
-    返回 (剩下的组, 有没有去掉, 第一个整组去掉的组原来的位置或 None)。"""
-    out, removed, first = [], False, None
+    返回 (剩下的组, 有没有去掉, 每个整组去掉的组在剩下的列表里该插回的位置)。"""
+    out, removed, slots = [], False, []
     for g in groups:
         if isinstance(g, dict) and isinstance(g.get("hooks"), list):
             rest = [h for h in g["hooks"] if not is_ours(h)]
@@ -119,11 +123,22 @@ def strip_groups(groups):
                 removed = True
                 if rest:
                     out.append(dict(g, hooks=rest))
-                elif first is None:
-                    first = len(out)
+                else:
+                    slots.append(len(out))
                 continue
         out.append(g)
-    return out, removed, first
+    return out, removed, slots
+
+
+def place(spec, groups, slots):
+    """新组放回原来那些组的位置（第 i 组插在 slots[i] + i），多出来的加在最后。和 HookTransform.place 一样。"""
+    out = list(groups)
+    for i, g in enumerate(spec):
+        if i < len(slots):
+            out.insert(min(len(out), slots[i] + i), g)
+        else:
+            out.append(g)
+    return out
 
 
 def apply(agent, data, b, remove):
@@ -150,18 +165,14 @@ def apply(agent, data, b, remove):
     removed_any = False
     keys = list(hooks) + ([] if remove else [ev for ev in events if ev not in hooks])
     for ev in keys:
-        groups, removed, first = [], False, None
+        groups, removed, slots = [], False, []
         if ev in hooks:
             if not isinstance(hooks[ev], list):
                 continue                     # 不是数组的别人的事件，原样不动
-            groups, removed, first = strip_groups(hooks[ev])
+            groups, removed, slots = strip_groups(hooks[ev])
         if not remove and ev in events:
-            # 原来有我们的组：新的放回第一组原来的位置，别人的组位置都不变；原来没有才加在最后
-            spec = spec_groups(agent, ev, b)
-            if first is None:
-                groups += spec
-            else:
-                groups[first:first] = spec
+            # 新的组一个个放回我们原来那些组的位置，多出来的加在最后：别人的组位置都不变（Codex 按位置记信任）
+            groups = place(spec_groups(agent, ev, b), groups, slots)
         removed_any = removed_any or removed
         if groups:
             hooks[ev] = groups
