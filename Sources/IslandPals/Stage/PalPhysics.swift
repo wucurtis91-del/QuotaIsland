@@ -42,7 +42,17 @@ public struct PhysicsWorld: Equatable {
     public var size: CGSize
     /// 单向平台：只在下落、并且这一步里脚底从上往下穿过它时接住。必须包含屏幕底。
     public var ledges: [Ledge]
-    public init(size: CGSize, ledges: [Ledge]) { self.size = size; self.ledges = ledges }
+    /// 天花板（可选）：往上飞时头撞到 `y` 就弹回来；`gap` 这一段横坐标是开口（岛），不挡，照常飞出上沿。
+    /// 没有天花板时（默认）飞出上沿一律算 exitedTop。
+    public var ceiling: Ceiling?
+    public struct Ceiling: Equatable {
+        public var y: CGFloat
+        public var gap: ClosedRange<CGFloat>?
+        public init(y: CGFloat, gap: ClosedRange<CGFloat>?) { self.y = y; self.gap = gap }
+    }
+    public init(size: CGSize, ledges: [Ledge], ceiling: Ceiling? = nil) {
+        self.size = size; self.ledges = ledges; self.ceiling = ceiling
+    }
     public init(_ w: World) { self.init(size: w.size, ledges: w.allLedges) }
 }
 
@@ -70,6 +80,8 @@ public enum PhysicsEvent: Equatable {
     /// 落地站住了。
     case landed(ledge: Ledge, impactSpeed: CGFloat)
     case hitWall(left: Bool, speed: CGFloat)
+    /// 头撞到天花板弹回来了（见 PhysicsWorld.ceiling）。
+    case hitCeiling(x: CGFloat, speed: CGFloat)
     /// 整个身体飞出了屏幕上沿（调用方应当让它从岛里掉回来）。
     case exitedTop(x: CGFloat, vx: CGFloat)
     /// 走出了平台的边，开始往下掉。
@@ -129,6 +141,13 @@ public enum PalPhysics {
                 let lim = world.size.width - p.halfWidth
                 b.pos.x = lim - (b.pos.x - lim) * p.wallRestitution
                 b.vel.dx = -b.vel.dx * p.wallRestitution
+            }
+
+            // 天花板：开口以外往上撞到就弹回来
+            if let c = world.ceiling, b.vel.dy < 0, b.pos.y - p.height < c.y, !(c.gap?.contains(b.pos.x) ?? false) {
+                events.append(.hitCeiling(x: b.pos.x, speed: -b.vel.dy))
+                b.pos.y = c.y + p.height + (c.y + p.height - b.pos.y) * p.wallRestitution
+                b.vel.dy = -b.vel.dy * p.wallRestitution
             }
 
             // 单向平台：只在下落时接（地面永远兜底接住，防止从屏幕底边下方松手后无限下坠）

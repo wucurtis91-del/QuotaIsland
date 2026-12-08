@@ -28,6 +28,9 @@ protocol DragOutHost: AnyObject {
     func dragOutSessionAlive(_ key: String) -> Bool
     /// 松手的位置在不在岛上或展开着的面板上（放回去 = 直接回家）。
     func dragOutDropsIntoPanel(_ p: CGPoint) -> Bool
+    /// 岛现在看得见的那一块（收起是胶囊，展开是面板），AppKit 全局坐标；岛藏起来时 nil。
+    /// 往上甩只有飞进这一块才算甩回去，屏幕上沿别处是天花板，撞到弹回来。
+    func dragOutIslandRect() -> CGRect?
     /// 岛上 / 面板里那只要不要画（出去了就不画，回来了再画）。
     func dragOutSetHidden(_ key: String, _ hidden: Bool)
     /// 交接的那两帧把岛上那只定在 stand 姿势。
@@ -52,8 +55,10 @@ final class DragOutDirector {
     }
 
     static let idleReturnSeconds: Double = 40
-    /// 朝岛甩回去至少要这么快（pt/s）。
+    /// 甩回岛上后，滑进位子的速度至少按这个算（pt/s）。
     static let flingMinSpeed: CGFloat = 700
+    /// 往上飞的角色碰到岛四周这么宽也算飞进去了。
+    static let islandHitPad: CGFloat = 6
     static let maxStaySeconds: Double = 300
     static let maxOut = 6
     /// 面板里那只小图的格子大小（PixelSprite px 2）。
@@ -74,6 +79,11 @@ final class DragOutDirector {
     private var spaceObserver: NSObjectProtocol?
     /// 舞台打开时所在的桌面编号（见 ActiveSpace）。
     private var spaceAtOpen: UInt64?
+    /// 岛现在那一块（AppKit 全局坐标，见 DragOutHost.dragOutIslandRect），每 0.1 秒问一次。
+    private var islandRect: CGRect?
+    private var islandRectAt: Double = -.infinity
+    /// 屏幕上沿的天花板，岛那一段留开口。
+    private var ceiling: PhysicsWorld.Ceiling?
     private var bag = Set<AnyCancellable>()
 
     var isActive: Bool { !pals.isEmpty }
@@ -337,6 +347,16 @@ final class DragOutDirector {
             rescanWorld()
         }
         let space = stage.space
+        if now - islandRectAt >= 0.1 {
+            islandRectAt = now
+            islandRect = host?.dragOutIslandRect()
+            var gap: ClosedRange<CGFloat>?
+            if let ir = islandRect {
+                let r = space.fromAppKit(ir)
+                if r.minY <= 4 { gap = (r.minX - Self.islandHitPad)...(r.maxX + Self.islandHitPad) }
+            }
+            ceiling = PhysicsWorld.Ceiling(y: 0, gap: gap)
+        }
         let ptr = PointerProbe.sample(space: space, now: now)
         let interactive = Settings.shared.mouseInteractionEnabled
         for pal in pals {
@@ -366,7 +386,7 @@ final class DragOutDirector {
 
             let wasHeld = beh.isHeld
             let island = islandPoint(for: pal, space: space)
-            let xBefore = beh.body.pos.x
+            phys.ceiling = ceiling
             let (raw, events) = beh.tick(now: now, dt: CGFloat(dt), pointer: ptr, world: phys,
                                          island: island, interactive: interactive || wasHeld)
             var exitedTop = false
@@ -403,7 +423,7 @@ final class DragOutDirector {
             pal.hit.apply(pal.gate.decide(now: now, pal: beh.rect, pointerDistance: beh.sense.distance,
                                           held: beh.isHeld, interactive: interactive && !carriedFromPanel))
 
-            // 松手：落在岛上或展开着的面板上，或者朝岛用力一甩 = 放回去，直接顺滑地落回自己的位子
+            // 松手：落在岛上或展开着的面板上 = 放回去，直接顺滑地落回自己的位子
             if beh.isHeld { pal.releasePending = false }
             if wasHeld || pal.releasePending, !beh.isHeld {
                 pal.releasePending = false
@@ -418,30 +438,28 @@ final class DragOutDirector {
                 let onSpot = droppedOnOwnSpot(pal, at: at)
                 let inZone = host?.dragOutDropsIntoPanel(at) == true
                 let onIsland = onSpot || (armed && inZone)
-                let flung = !onIsland && flungAtIsland(from: ptr.p, v: v, pal: pal, space: space)
                 dragLog.notice("""
-                    release at (\(Int(at.x)), \(Int(at.y))) hand v=(\(Int(v.dx)), \(Int(v.dy))) first=\(firstCarry) \
-                    armed=\(armed) onSpot=\(onSpot) inZone=\(inZone) flung=\(flung)
+                    release at (\(Int(at.x)), \(Int(at.y))) hand v=(\(Int(v.dx)), \(Int(v.dy))) speed=\(Int(speed)) \
+                    first=\(firstCarry) armed=\(armed) onSpot=\(onSpot) inZone=\(inZone)
                     """)
-                if onIsland || flung {
+                if onIsland {
                     pal.phase = .live(beh)
-                    goHome(pal, beh: beh, now: now, space: space, force: true, settle: true,
-                           speed: flung ? speed : nil)
+                    goHome(pal, beh: beh, now: now, space: space, force: true, settle: true)
                     return
                 }
-                pal.thrownAt = speed >= Self.flingMinSpeed * 0.6 ? now : nil
+                pal.thrownAt = now
             }
             pal.phase = .live(beh)
 
-            // 甩出去还在往上飞：飞进岛的范围，或者在岛附近飞出屏幕上沿，都算甩回去了（不再从岛里掉出来）
+            // 甩出去往上飞，真的飞进了岛那一块（或者从岛那一段飞出了上沿）= 甩回去了。
+            // 屏幕上沿别的地方是天花板（见 ceiling），撞到就弹回来，不算。
             if let t0 = pal.thrownAt, !beh.isHeld {
-                if now - t0 > 1.5 || beh.body.grounded {
+                if now - t0 > 2.5 || beh.body.grounded {
                     pal.thrownAt = nil
-                } else if exitedTop || beh.body.vel.dy < -120 {
-                    let c = CGPoint(x: beh.rect.midX, y: beh.rect.midY)
-                    let nearIslandTop = exitedTop && abs(xBefore - island.x) <= 260
-                    if nearIslandTop || host?.dragOutDropsIntoPanel(space.toAppKit(c)) == true {
-                        dragLog.notice("thrown pal reached the island (exitedTop=\(exitedTop)): go home")
+                } else if let ir = islandRect, exitedTop || beh.body.vel.dy < 0 {
+                    let palRect = space.toAppKit(beh.rect)
+                    if exitedTop || palRect.intersects(ir.insetBy(dx: -Self.islandHitPad, dy: -Self.islandHitPad)) {
+                        dragLog.notice("thrown pal flew into the island (exitedTop=\(exitedTop)): go home")
                         pal.thrownAt = nil
                         goHome(pal, beh: beh, now: now, space: space, force: true, settle: true,
                                speed: max(Self.flingMinSpeed, hypot(beh.body.vel.dx, beh.body.vel.dy)))
@@ -550,21 +568,6 @@ final class DragOutDirector {
         pal.fx.removeAll()
         pal.starsOn = false
         pal.phase = .fading(start: now, from: max(0.01, CGFloat(pal.actor.layer.opacity)))
-    }
-
-    /// 朝岛用力甩出去也算放回去：松手速度够快，方向大致对着岛 —— 顺着甩的方向，离岛最近的那一点在岛附近
-    /// （离得越远，允许偏得越多）。
-    /// `from`、`v`：松手时手的位置和速度（舞台坐标）。
-    private func flungAtIsland(from p: CGPoint, v: CGVector, pal: FreePal, space: StageSpace) -> Bool {
-        let speed = hypot(v.dx, v.dy)
-        guard speed >= Self.flingMinSpeed else { return false }
-        let target = islandPoint(for: pal, space: space)
-        let to = CGVector(dx: target.x - p.x, dy: target.y - p.y)
-        let dist = hypot(to.dx, to.dy)
-        let along = (to.dx * v.dx + to.dy * v.dy) / speed
-        guard along > 0 else { return false }
-        let off = abs(to.dx * v.dy - to.dy * v.dx) / speed
-        return off <= max(120, dist * 0.45)
     }
 
     /// 正好放在它自己的位子上（岛上那只 / 面板里那一格，四周放宽一点）：第一趟没拖远也算放回去。

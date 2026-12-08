@@ -993,6 +993,14 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         dropBackZoneContains(p)
     }
 
+    func dragOutIslandRect() -> CGRect? {
+        guard model.presented else { return nil }
+        let cur = model.layout(store: store, monitor: MonitorHub.shared)
+        guard cur.mode != .hidden else { return nil }
+        let f = panel.frame
+        return CGRect(x: f.minX + cur.rect.minX, y: f.maxY - cur.rect.maxY, width: cur.rect.width, height: cur.rect.height)
+    }
+
     func dragOutSetHidden(_ key: String, _ hidden: Bool) {
         MascotDirector.shared.setDetached(session: key, hidden)
         if hidden {

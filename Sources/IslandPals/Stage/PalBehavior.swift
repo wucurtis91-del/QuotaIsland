@@ -358,6 +358,12 @@ struct PalBehavior {
                         squashVel = 0
                     }
                     ev.append(.fx(.dust, at: CGPoint(x: left ? 3 : world.size.width - 3, y: body.pos.y - size.height / 2)))
+                case .hitCeiling(let x, let s):
+                    if cfg.allowSquash {
+                        squash = min(0.22, s / 5000)
+                        squashVel = 0
+                    }
+                    ev.append(.fx(.dust, at: CGPoint(x: x, y: 3)))
                 case .exitedTop(_, let vx):
                     body = PalPhysics.dropFromIsland(island: island, vx: vx)
                     spin = 0
