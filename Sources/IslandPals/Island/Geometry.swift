@@ -306,6 +306,14 @@ final class IslandModel: ObservableObject {
     @Published var systemVisible = false
     /// 实测到的岛面板「用量」页内容高度（不含顶栏与外边距）；首次量到前为 nil。
     @Published var usageContentHeight: CGFloat? = nil
+    /// 任务页里按 ⌘ 点选中的吉祥物（会话 key）：拖其中一只，选中的一起出去。面板收起时清空。
+    @Published var mascotSelection: Set<String> = []
+    /// 已经被拖到屏幕上的吉祥物（会话 key）：面板里那一格只留一个淡影。
+    @Published var mascotsOut: Set<String> = []
+    /// 任务页每行吉祥物小格的位置（面板内坐标，左上原点），给拖出命中用；不触发重绘。
+    var mascotTileRects: [String: CGRect] = [:]
+    /// 任务卡片（可滚动的那块）的位置（面板内坐标）：滚出卡片的小格不算命中。
+    var taskCardRect: CGRect = .null
     var systemFirstSince = Date.distantPast
     let settings = Settings.shared
 

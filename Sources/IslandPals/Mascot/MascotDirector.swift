@@ -44,6 +44,9 @@ final class MascotDirector {
     }
     private var detachedAgents: Set<AgentKind> = []
     private var frozenAgents: Set<AgentKind> = []
+    /// 从展开面板里拖出去的那几只（按会话认，同一家开了两个会话也分得清）。
+    private var detachedSessions: Set<String> = []
+    private var frozenSessions: Set<String> = []
     private var pendingRequests: [AgentKind: PendingRequest] = [:]
 
     // 每帧缓存一次的鼠标与时钟（避免 60fps 重复查询 / 分配）
@@ -101,10 +104,10 @@ final class MascotDirector {
         let pack = idx.pack
 
         if s.agent == .claude { frameClaudeCount += 1 }
-        if isPrimary && isDetached(s.agent) {
+        if (isPrimary && isDetached(s.agent)) || detachedSessions.contains(s.key) {
             return MascotBox(x: homeX, y: baseY, w: 0, h: 0)
         }
-        if isPrimary && isFrozen(s.agent) {
+        if (isPrimary && isFrozen(s.agent)) || frozenSessions.contains(s.key) {
             P.packPose(pack, pose: pack.stand, homeX: homeX, baseY: baseY, cell: cell, flipX: false, alpha: opacity)
             return PackPainterMath.poseBox(pack.poses[Int(pack.stand)], homeX: homeX, baseY: baseY, cell: cell)
         }
@@ -465,6 +468,14 @@ final class MascotDirector {
 
     func isFrozen(_ a: AgentKind) -> Bool {
         frozenAgents.contains(a)
+    }
+
+    func setDetached(session key: String, _ on: Bool) {
+        if on { detachedSessions.insert(key) } else { detachedSessions.remove(key) }
+    }
+
+    func setFrozen(session key: String, _ on: Bool) {
+        if on { frozenSessions.insert(key) } else { frozenSessions.remove(key) }
     }
 
     // MARK: - 内部逻辑

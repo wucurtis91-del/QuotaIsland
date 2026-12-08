@@ -116,6 +116,15 @@ public struct PointerPlay: Equatable {
     /// 强制放手（比如舞台要关了）。
     public mutating func cancel() { state = .idle; samples = [] }
 
+    /// 直接进入「拎着」：鼠标是在别处（展开面板里）按下的，角色一出现就已经在手上。之后照常喂移动 / 抬起。
+    public mutating func beginDrag(at p: CGPoint, t: Double) {
+        state = .dragging
+        pressAt = p
+        pressTime = t
+        samples = [Sample(t: t, p: p)]
+        clicks = 0
+    }
+
     private mutating func push(_ p: CGPoint, _ t: Double) {
         if let l = samples.last, t <= l.t { samples[samples.count - 1] = Sample(t: l.t, p: p); return }
         samples.append(Sample(t: t, p: p))

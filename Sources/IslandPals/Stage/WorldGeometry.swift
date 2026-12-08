@@ -136,11 +136,38 @@ public struct World: Equatable {
     public var dockLedge: Ledge?
     /// 屏幕底边。
     public var floor: Ledge
+    /// 扫描那一刻、给出了平台的那些窗口的整块矩形（舞台坐标）。角色站在窗口上时，拿它和每帧读到的位置比，算窗口挪了多少。
+    public var windowFrames: [CGWindowID: CGRect]
 
     public init(size: CGSize, menuBarHeight: CGFloat, cutout: CGRect, dock: DockInfo,
-                windowLedges: [Ledge], dockLedge: Ledge?, floor: Ledge) {
+                windowLedges: [Ledge], dockLedge: Ledge?, floor: Ledge, windowFrames: [CGWindowID: CGRect] = [:]) {
         self.size = size; self.menuBarHeight = menuBarHeight; self.cutout = cutout; self.dock = dock
         self.windowLedges = windowLedges; self.dockLedge = dockLedge; self.floor = floor
+        self.windowFrames = windowFrames
+    }
+
+    /// 只有屏幕底边的世界：拖出来的角色刚离开岛、窗口还没扫完的那几毫秒用。
+    public static func bare(space: StageSpace) -> World {
+        let W = space.size.width, H = space.size.height
+        return World(size: space.size, menuBarHeight: space.menuBarHeight, cutout: space.cutout,
+                     dock: DockInfo(edge: .hidden, thickness: 0, autohide: false, shelf: nil, shelfSource: "none"),
+                     windowLedges: [], dockLedge: nil,
+                     floor: Ledge(kind: .floor, y: H, x0: -10_000, x1: W + 10_000))
+    }
+
+    /// 把某个窗口的平台（和记下的矩形）整体平移。窗口被拖动时，平台跟着它走。
+    public func translatingWindow(_ id: CGWindowID, by d: CGVector) -> World {
+        guard d.dx != 0 || d.dy != 0 else { return self }
+        var w = self
+        for i in w.windowLedges.indices {
+            if case .windowTop(let lid, _) = w.windowLedges[i].kind, lid == id {
+                w.windowLedges[i].y += d.dy
+                w.windowLedges[i].x0 += d.dx
+                w.windowLedges[i].x1 += d.dx
+            }
+        }
+        if let r = w.windowFrames[id] { w.windowFrames[id] = r.offsetBy(dx: d.dx, dy: d.dy) }
+        return w
     }
 
     /// 物理用的全部平台（单向：只在下落时接住）。
@@ -306,8 +333,16 @@ public enum WorldBuilder {
                 dockLedge = Ledge(kind: .dockTop, y: y, x0: 0, x1: W)
             }
         }
+        var frames: [CGWindowID: CGRect] = [:]
+        for l in ledges {
+            if case .windowTop(let id, _) = l.kind, frames[id] == nil,
+               let w = local.first(where: { $0.id == id }) {
+                frames[id] = w.bounds
+            }
+        }
         return World(size: space.size, menuBarHeight: space.menuBarHeight, cutout: space.cutout, dock: dock,
                      windowLedges: ledges, dockLedge: dockLedge,
-                     floor: Ledge(kind: .floor, y: H, x0: -10_000, x1: W + 10_000))
+                     floor: Ledge(kind: .floor, y: H, x0: -10_000, x1: W + 10_000),
+                     windowFrames: frames)
     }
 }

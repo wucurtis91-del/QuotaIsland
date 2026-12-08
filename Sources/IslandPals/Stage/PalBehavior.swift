@@ -126,6 +126,17 @@ struct PalBehavior {
     private var lastRect: CGRect
     private var worldWidth: CGFloat? = nil
 
+    // 从展开面板里拖出来时「挂在指针旁边」的参数：领头那只正好挂在指针下，一起被拖出来的几只排在两边、略微拖尾。
+    private var carryOffset: CGVector = .zero
+    /// 挂点追指针的快慢（1/s）；0 = 硬跟。
+    private var carryFollow: CGFloat = 0
+    /// 刚拎起的这一小段时间里，挂点从岛上的位置追到指针（领头那只之后改硬跟）。
+    private var carryCatchUpUntil: Double = 0
+    private var carryPivot: CGPoint?
+    /// 松手时速度乘多少、横向再加多少：几只一起松手时散开一点，不叠在同一个落点。
+    private var throwScale: CGFloat = 1
+    private var throwKick: CGFloat = 0
+
     init(body: PalBody, now: Double, config: Config = Config(), seed: UInt64 = 0x9E3779B97F4A7C15) {
         self.cfg = config
         self.body = body
@@ -139,6 +150,8 @@ struct PalBehavior {
 
     var bodySize: CGSize { PalFrame.bodySize(agent: cfg.agent, cell: cfg.cell) }
     var rect: CGRect { lastRect }
+    /// 脚下站着的平台（没站着时为 nil）。
+    var standingLedge: Ledge? { body.grounded ? body.ledge : nil }
     var isHeld: Bool { mode == .held }
     var isAirborne: Bool {
         if case .airborne = mode { return true }
@@ -200,13 +213,8 @@ struct PalBehavior {
                 if case .stunned = mode { ev.append(.starsOff) }
                 mode = .held
                 heldSince = now
-                var pend = Pendulum()
-                if cfg.floaty {
-                    pend.damping = 7.5
-                    pend.maxAngle = 0.65
-                    pend.gravity = 1100
-                }
-                pendulum = pend
+                pendulum = makePendulum()
+                resetCarry()
                 grabDX = max(-size.width / 2, min(size.width / 2, at.x - lastRect.midX))
                 body.grounded = false
                 body.ledge = nil
@@ -218,13 +226,17 @@ struct PalBehavior {
             case .thrown(let v):
                 lastInteractionTime = now
                 guard mode == .held else { break }
-                let pivot = CGPoint(x: pointer.x - grabDX, y: pointer.y)
+                // 拖尾的那几只用它们自己（落后一点）的挂点；硬跟的按松手那一刻的指针算，和以前一样
+                let pivot = (carryFollow > 0 ? carryPivot : nil)
+                    ?? CGPoint(x: pointer.x - grabDX + carryOffset.dx, y: pointer.y + carryOffset.dy)
                 body.pos = CGPoint(x: pivot.x + size.height * sin(pendulum.angle), y: pivot.y + size.height * cos(pendulum.angle))
+                let vt = CGVector(dx: v.dx * throwScale + throwKick, dy: v.dy * throwScale)
+                resetCarry()
                 if cfg.floaty {
                     // 四角星轻飘：衰减水平/向下甩速，但允许向上轻抛
-                    body.vel = CGVector(dx: v.dx * 0.45, dy: v.dy > 0 ? min(v.dy * 0.3, 180) : v.dy * 0.65)
+                    body.vel = CGVector(dx: vt.dx * 0.45, dy: vt.dy > 0 ? min(vt.dy * 0.3, 180) : vt.dy * 0.65)
                 } else {
-                    body.vel = v
+                    body.vel = vt
                 }
                 body.grounded = false
                 body.ledge = nil
@@ -306,7 +318,7 @@ struct PalBehavior {
         switch mode {
         case .held:
             pendulum.step(pivotAccelX: sense.accelX, dt: dt)
-            let pivot = CGPoint(x: pointer.p.x - grabDX, y: pointer.p.y)
+            let pivot = stepCarryPivot(pointer: pointer.p, now: now, dt: dt)
             let floatLift: CGFloat = cfg.floaty ? CGFloat(sin((now - heldSince) * 4.5)) * 4.0 : 0
             body.pos = CGPoint(x: pivot.x, y: pivot.y + size.height + floatLift)
             body.vel = sense.velocity
@@ -566,6 +578,85 @@ struct PalBehavior {
                              look: look, rotation: rotation, pivotTop: pivotTop)
         lastRect = CGRect(x: body.pos.x - size.width / 2, y: body.pos.y + hopY - size.height, width: size.width, height: size.height)
         return (frame, ev)
+    }
+
+    // MARK: 从面板里拖出来 / 跟着窗口走
+
+    /// 一出现就已经被拎在手上（鼠标是在展开面板里按下的）。`from` 是挂点的起点（岛上那只头顶中点），
+    /// `offset` 是挂在指针旁边的偏移，`follow` 是挂点追指针的快慢（0 = 硬跟）。
+    mutating func beginCarry(pointer: CGPoint, now: Double, from start: CGPoint?, offset: CGVector = .zero,
+                             follow: CGFloat = 0, throwScale: CGFloat = 1, throwKick: CGFloat = 0) {
+        play.beginDrag(at: pointer, t: now)
+        lastInteractionTime = now
+        mode = .held
+        heldSince = now
+        pendulum = makePendulum()
+        grabDX = 0
+        body.grounded = false
+        body.ledge = nil
+        body.bounces = 0
+        body.vel = .zero
+        spin = 0
+        carryOffset = offset
+        carryFollow = follow
+        carryPivot = start
+        carryCatchUpUntil = now + 0.16
+        self.throwScale = throwScale
+        self.throwKick = throwKick
+    }
+
+    /// 脚下的窗口挪了：人和脚下的平台一起平移（走路、躲开的目标点也一起挪）。
+    mutating func ride(by d: CGVector) {
+        guard body.grounded, mode != .held else { return }
+        body.pos.x += d.dx
+        body.pos.y += d.dy
+        if var l = body.ledge {
+            l.y += d.dy
+            l.x0 += d.dx
+            l.x1 += d.dx
+            body.ledge = l
+        }
+        lastRect = lastRect.offsetBy(dx: d.dx, dy: d.dy)
+        switch mode {
+        case .strolling(let toX, let start):
+            mode = .strolling(toX: toX + d.dx, start: start)
+        case .flinching(let start, let fromX, let toX):
+            mode = .flinching(start: start, fromX: fromX + d.dx, toX: toX + d.dx)
+        default:
+            break
+        }
+    }
+
+    private func makePendulum() -> Pendulum {
+        var pend = Pendulum()
+        if cfg.floaty {
+            pend.damping = 7.5
+            pend.maxAngle = 0.65
+            pend.gravity = 1100
+        }
+        return pend
+    }
+
+    private mutating func resetCarry() {
+        carryOffset = .zero
+        carryFollow = 0
+        carryCatchUpUntil = 0
+        carryPivot = nil
+        throwScale = 1
+        throwKick = 0
+    }
+
+    private mutating func stepCarryPivot(pointer: CGPoint, now: Double, dt: CGFloat) -> CGPoint {
+        let target = CGPoint(x: pointer.x - grabDX + carryOffset.dx, y: pointer.y + carryOffset.dy)
+        let rate: CGFloat = now < carryCatchUpUntil ? max(carryFollow, 34) : carryFollow
+        guard rate > 0, let prev = carryPivot else {
+            carryPivot = target
+            return target
+        }
+        let a = 1 - exp(-rate * dt)
+        let p = CGPoint(x: prev.x + (target.x - prev.x) * a, y: prev.y + (target.y - prev.y) * a)
+        carryPivot = p
+        return p
     }
 
     private mutating func impact(_ speed: CGFloat) {

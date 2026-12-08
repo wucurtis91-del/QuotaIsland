@@ -9,13 +9,17 @@ final class IslandPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-final class IslandWindowController: IslandMascotHost {
+final class IslandWindowController: IslandMascotHost, DragOutHost {
     let store: SessionStore
     let model: IslandModel
     private let panel: IslandPanel
     private let host: NSHostingView<IslandView>
     let system = SystemIslandBridge()
     private var escapeDirector: EscapeDirector?
+    /// 从展开面板里拖到屏幕上的吉祥物。
+    private var dragOut: DragOutDirector?
+    /// 在任务行的吉祥物小格上按下了（还没松手）：拖动超过 4pt 就拖出来，没拖就当点了这一行（跳回会话）。
+    private var tilePress: (key: String, start: CGPoint, dragging: Bool)?
     private var pettingDownAgent: AgentKind?
     private var petClickTimes: [AgentKind: [Double]] = [:]
     private var lastUserAppClickAt: Double = -Double.infinity
@@ -138,6 +142,9 @@ final class IslandWindowController: IslandMascotHost {
                     if self.model.peek || self.model.pinned || self.store.burst != nil || req != nil || !active {
                         self.escapeDirector?.abort("island expanded or hidden")
                     }
+                    if !self.model.peek && !self.model.pinned && !self.model.mascotSelection.isEmpty {
+                        self.model.mascotSelection.removeAll()
+                    }
                     self.syncPanelState()
                     if self.canStartEscape {
                         self.escapeDirector?.islandBecameCompact()
@@ -190,6 +197,7 @@ final class IslandWindowController: IslandMascotHost {
 
         let director = EscapeDirector(host: self, store: store)
         self.escapeDirector = director
+        self.dragOut = DragOutDirector(host: self)
         store.onTaskCelebrated = { [weak director] agent in
             director?.noteTaskCompleted(agent: agent)
         }
@@ -219,7 +227,10 @@ final class IslandWindowController: IslandMascotHost {
         ]
         let localMask: NSEvent.EventTypeMask = mouseMask.union([.leftMouseDown])
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseMask) { [weak self] event in
-            if event.type == .leftMouseUp { self?.pettingDownAgent = nil }
+            if event.type == .leftMouseUp {
+                self?.pettingDownAgent = nil
+                self?.tilePress = nil
+            }
             self?.handlePointerEvent()
         }
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: localMask) { [weak self] event in
@@ -561,6 +572,7 @@ final class IslandWindowController: IslandMascotHost {
     }
 
     private func handleLocalMouseEvent(_ event: NSEvent) -> NSEvent? {
+        if handleTileMouseEvent(event) { return nil }
         if event.type == .leftMouseDown {
             if event.window === panel, Settings.shared.mouseInteractionEnabled {
                 let p = event.locationInWindow
@@ -601,6 +613,144 @@ final class IslandWindowController: IslandMascotHost {
         }
         handlePointerEvent()
         return event
+    }
+
+    // MARK: 把任务行里的吉祥物拖到屏幕上（⌘ 点可多选）
+
+    /// 返回 true：这个事件归拖出管，不再交给面板（面板里那一行的按钮收不到，就不会误跳转）。
+    private func handleTileMouseEvent(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .leftMouseDown:
+            guard event.window === panel else { return false }
+            let p = event.locationInWindow
+            let local = CGPoint(x: p.x, y: panel.frame.height - p.y)
+            guard let s = draggableTile(at: local) else { return false }
+            lastUserAppClickAt = CACurrentMediaTime()
+            if event.modifierFlags.contains(.command) {
+                if !model.mascotsOut.contains(s.key) {
+                    if model.mascotSelection.contains(s.key) {
+                        model.mascotSelection.remove(s.key)
+                    } else {
+                        model.mascotSelection.insert(s.key)
+                    }
+                }
+                return true
+            }
+            tilePress = (s.key, NSEvent.mouseLocation, false)
+            return true
+
+        case .leftMouseDragged:
+            guard var press = tilePress else { return false }
+            if !press.dragging {
+                let m = NSEvent.mouseLocation
+                if hypot(m.x - press.start.x, m.y - press.start.y) > 4 {
+                    press.dragging = true
+                    tilePress = press
+                    startDragOut(grabbedKey: press.key)
+                }
+            }
+            return true
+
+        case .leftMouseUp:
+            guard let press = tilePress else { return false }
+            tilePress = nil
+            if !press.dragging, let s = store.visibleSessions.first(where: { $0.key == press.key }) {
+                // 没拖就是点了这一行：和点行里别处一样跳回会话
+                model.mascotSelection.removeAll()
+                model.peek = false
+                model.pinned = false
+                store.jump(to: s)
+            }
+            handlePointerEvent()
+            return true
+
+        default:
+            return false
+        }
+    }
+
+    private func draggableTile(at local: CGPoint) -> PalSession? {
+        guard Settings.shared.mouseInteractionEnabled,
+              model.peek || model.pinned, model.peekTab == .tasks,
+              store.pendingRequest == nil,
+              !model.taskCardRect.isNull, model.taskCardRect.contains(local) else { return nil }
+        return store.visibleSessions.first { s in
+            model.mascotTileRects[s.key]?.contains(local) ?? false
+        }
+    }
+
+    private func startDragOut(grabbedKey: String) {
+        guard let dragOut, let screen = panel.screen else { return }
+        let sessions = store.visibleSessions
+        var keys = [grabbedKey]
+        if model.mascotSelection.contains(grabbedKey) {
+            keys += sessions.map(\.key).filter { $0 != grabbedKey && model.mascotSelection.contains($0) }
+        }
+        model.mascotSelection.removeAll()
+        let members: [DragOutDirector.Member] = keys.compactMap { key in
+            guard !model.mascotsOut.contains(key),
+                  let s = sessions.first(where: { $0.key == key }),
+                  let r = model.mascotTileRects[key] else { return nil }
+            return DragOutDirector.Member(key: key, agent: s.agent, tileRect: panelLocalToScreen(r))
+        }
+        guard !members.isEmpty else { return }
+        escapeDirector?.abort("drag-out")
+        dragOut.begin(members: members, screen: screen, pointer: NSEvent.mouseLocation)
+    }
+
+    /// 面板内坐标（左上原点）→ AppKit 全局坐标。
+    private func panelLocalToScreen(_ r: CGRect) -> CGRect {
+        let f = panel.frame
+        return CGRect(x: f.minX + r.minX, y: f.maxY - r.maxY, width: r.width, height: r.height)
+    }
+
+    // MARK: DragOutHost
+
+    func dragOutHome(for key: String, agent: AgentKind) -> StageMascotBox? {
+        guard let screen = panel.screen else { return nil }
+        let displayID = StageSpace(screen: screen).displayID
+        // 面板开着、这一行看得见：回到任务行的小格里
+        if model.peek || model.pinned {
+            guard model.peekTab == .tasks, let r = model.mascotTileRects[key], !model.taskCardRect.isNull,
+                  model.taskCardRect.intersection(r).height >= r.height * 0.6 else { return nil }
+            let body = PalFrame.bodySize(agent: agent, cell: DragOutDirector.tileCell)
+            let tile = panelLocalToScreen(r)
+            let sc = screen.backingScaleFactor
+            func snap(_ v: CGFloat) -> CGFloat { (v * sc).rounded() / sc }
+            let rect = CGRect(x: snap(tile.midX - body.width / 2), y: snap(tile.midY - body.height / 2),
+                              width: body.width, height: body.height)
+            return StageMascotBox(agent: agent, rect: rect, cell: DragOutDirector.tileCell, displayID: displayID)
+        }
+        // 收起态：回到岛上它自己的位置；岛样式只画第一只，没画出来的回到岛上那只旁边
+        guard model.presented, store.burst == nil, store.pendingRequest == nil,
+              let sv = PixelStageView.primaryStageView else { return nil }
+        return sv.screenMascotBox(forSession: key, agent: agent) ?? sv.anyScreenMascotBox(agent: agent)
+    }
+
+    func dragOutSessionAlive(_ key: String) -> Bool {
+        store.visibleSessions.contains { $0.key == key }
+    }
+
+    func dragOutDropsIntoPanel(_ p: CGPoint) -> Bool {
+        guard model.presented else { return false }
+        let cur = model.layout(store: store, monitor: MonitorHub.shared)
+        guard cur.mode != .hidden else { return false }
+        let f = panel.frame
+        let local = CGPoint(x: p.x - f.minX, y: f.maxY - p.y)
+        return cur.rect.insetBy(dx: -6, dy: -6).contains(local)
+    }
+
+    func dragOutSetHidden(_ key: String, _ hidden: Bool) {
+        MascotDirector.shared.setDetached(session: key, hidden)
+        if hidden {
+            model.mascotsOut.insert(key)
+        } else {
+            model.mascotsOut.remove(key)
+        }
+    }
+
+    func dragOutSetFrozen(_ key: String, _ frozen: Bool) {
+        MascotDirector.shared.setFrozen(session: key, frozen)
     }
 
     private func recordIslandPet(agent: AgentKind) {
@@ -668,6 +818,7 @@ final class IslandWindowController: IslandMascotHost {
             && store.burst == nil
             && store.pendingRequest == nil
             && !store.visibleSessions.isEmpty
+            && !(dragOut?.isActive ?? false)
     }
 
     var isUserInteractingWithApp: Bool {

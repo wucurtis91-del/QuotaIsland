@@ -769,6 +769,12 @@ final class EscapeDirector {
             cur.actor.apply(frame, space: cur.space)
             cur.lastRenderedFrame = frame
 
+            // 演到一半，脚下的窗口被拖动了：转成自由活动，之后跟着窗口走
+            if ptr.leftDown, sample.outlined, windowUnderFeetMoved(cur: cur, feet: sample.pos) {
+                enterLiveMode(cur: cur, at: sample.pos, cell: max(2.5, sample.cell), now: now, minStay: 4.5)
+                return
+            }
+
             // 出离岛后允许指针靠近时接管点击 / 拎起
             let allowHit = interactive && t >= 0.25 && sample.outlined
             let dist = PointerSense.distance(from: ptr.p, to: cur.actor.rect)
@@ -786,6 +792,14 @@ final class EscapeDirector {
                 rescanWorld(cur: cur)
             }
             let ptr = PointerProbe.sample(space: cur.space, now: now)
+            // 脚下的窗口被拖动：人和平台一起平移（只读这一个窗口的位置）
+            if let d = cur.ride.step(ledge: behavior.standingLedge, world: cur.world, now: now,
+                                        mouseDown: ptr.leftDown, space: cur.space),
+               cur.ride.windowID != nil {
+                cur.world = cur.ride.align(cur.world)
+                cur.phys = PhysicsWorld(cur.world)
+                behavior.ride(by: d)
+            }
             let (frame, events) = behavior.tick(now: now, dt: CGFloat(dt), pointer: ptr,
                                                 world: cur.phys, island: cur.islandFeet, interactive: interactive)
             for e in events {
@@ -820,68 +834,19 @@ final class EscapeDirector {
                 cur.phase = .live(behavior: behavior, enteredAt: enteredAt, minStay: minStay, maxStay: maxStay, starsOn: starsOn)
             }
 
-        case .homing(let kind, let start, let duration, let from, let fromCell, let target, let targetCell, let v0):
-            let elapsed = now - start
-            let u = min(1.0, max(0.0, elapsed / max(0.001, duration)))
-            if u >= 1.0 {
+        case .homing(let motion, let start):
+            if let frame = motion.frame(elapsed: now - start) {
+                cur.actor.apply(frame, space: cur.space)
+                cur.lastRenderedFrame = frame
+            } else {
                 // 回岛最后一帧：去掉岛外描边，沿用岛实测 cell，与岛内像素对齐，再让岛内那只现身
-                let finalFrame = PalFrame(
-                    pos: target,
-                    cell: targetCell,
-                    sx: 1, sy: 1,
-                    look: PalLook(agent: cur.agent, content: .frozenStand, flipX: false, outlined: false),
-                    rotation: 0, pivotTop: false, opacity: 1, snapCell: false
-                )
+                let finalFrame = motion.finalFrame
                 cur.actor.apply(finalFrame, space: cur.space)
                 cur.lastRenderedFrame = finalFrame
                 host?.freezeMascot(cur.agent, frozen: true)
                 host?.setMascotHidden(cur.agent, hidden: false)
-                cur.phase = .handoffIn(framesRemaining: 2, target: target, targetCell: targetCell)
-                return
+                cur.phase = .handoffIn(framesRemaining: 2, target: motion.target, targetCell: motion.targetCell)
             }
-
-            let cell = fromCell + (targetCell - fromCell) * CGFloat(u)
-            let pos: CGPoint
-            let content: PalContent
-            let flipX = target.x < from.x - 1
-            let outlined = u < 0.94
-
-            switch kind {
-            case .teleport:
-                if u < 0.45 {
-                    pos = from
-                    let tOut = elapsed
-                    content = StageSpriteCache.clipContent(for: cur.agent, path: "stage.teleportOut", elapsed: tOut)?.content ?? .stand(eyeDX: 0, eyeDY: 0)
-                } else {
-                    pos = target
-                    let tIn = max(0, elapsed - duration * 0.45)
-                    content = StageSpriteCache.clipContent(for: cur.agent, path: "stage.teleportIn", elapsed: tIn)?.content ?? .stand(eyeDX: 0, eyeDY: 0)
-                }
-            case .climb:
-                let e = Ease.easeInOut.apply(CGFloat(u))
-                pos = CGPoint(x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e)
-                content = StageSpriteCache.clipContent(for: cur.agent, path: "stage.climb", elapsed: elapsed)?.content ?? .stand(eyeDX: 0, eyeDY: 0)
-            case .drift:
-                let e = Ease.easeInOut.apply(CGFloat(u))
-                let sway = sin(CGFloat(u) * .pi * 2) * 8 * (1 - e)
-                pos = CGPoint(x: from.x + (target.x - from.x) * e + sway, y: from.y + (target.y - from.y) * e)
-                content = StageSpriteCache.clipContent(for: cur.agent, path: "stage.drift", elapsed: elapsed)?.content ?? .stand(eyeDX: 0, eyeDY: 0)
-            case .hop:
-                let g: CGFloat = (cur.agent == .antigravity) ? 1050 : 2600
-                let b = PalPhysics.ballistic(from: from, v0: v0, gravity: g, at: CGFloat(elapsed))
-                pos = b.pos
-                content = StageSpriteCache.clipContent(for: cur.agent, path: "stage.fall", elapsed: elapsed)?.content ?? .stand(eyeDX: 0, eyeDY: 0)
-            }
-
-            let frame = PalFrame(
-                pos: pos,
-                cell: cell,
-                sx: 1, sy: 1,
-                look: PalLook(agent: cur.agent, content: content, flipX: flipX, outlined: outlined),
-                rotation: 0, pivotTop: false, opacity: 1
-            )
-            cur.actor.apply(frame, space: cur.space)
-            cur.lastRenderedFrame = frame
 
         case .handoffIn(let framesRemaining, let target, let targetCell):
             let frame = PalFrame(
@@ -970,38 +935,18 @@ final class EscapeDirector {
         cur.islandFeet = target
         cur.islandCell = targetCell
 
-        let dist = hypot(target.x - from.x, target.y - from.y)
-        let kind: ActiveOuting.HomingKind
-        let duration: Double
-        var v0: CGVector = .zero
+        let motion = HomingMotion.plan(agent: cur.agent, from: from, fromCell: fromCell,
+                                       target: target, targetCell: targetCell)
+        cur.phase = .homing(motion, start: now)
+    }
 
-        if cur.agent == .codex,
-           StageSpriteCache.stageClip(for: .codex, path: "stage.teleportOut") != nil,
-           StageSpriteCache.stageClip(for: .codex, path: "stage.teleportIn") != nil {
-            kind = .teleport
-            let outD = min(0.5, StageSpriteCache.clipDuration(for: .codex, path: "stage.teleportOut") ?? 0.32)
-            let inD = min(0.5, StageSpriteCache.clipDuration(for: .codex, path: "stage.teleportIn") ?? 0.32)
-            duration = outD + inD
-        } else if cur.agent == .antigravity,
-                  StageSpriteCache.stageClip(for: .antigravity, path: "stage.drift") != nil {
-            kind = .drift
-            duration = min(1.4, max(0.55, Double(dist / 260)))
-        } else if cur.agent == .claude,
-                  dist <= 180,
-                  StageSpriteCache.stageClip(for: .claude, path: "stage.climb") != nil {
-            kind = .climb
-            duration = min(1.1, max(0.45, Double(dist / 160)))
-        } else {
-            kind = .hop
-            let g: CGFloat = (cur.agent == .antigravity) ? 1050 : 2600
-            let rise = min(46, max(10, min(from.y, target.y) - 24))
-            let hop = PalPhysics.hop(from: from, to: target, rise: rise, gravity: g)
-            v0 = hop.v0
-            duration = max(0.25, Double(hop.duration))
-        }
-
-        cur.phase = .homing(kind: kind, start: now, duration: duration,
-                            from: from, fromCell: fromCell, target: target, targetCell: targetCell, v0: v0)
+    /// 脚踩在某个窗口上沿、而这个窗口已经不在扫描时的位置了。只在按着鼠标时调（拖窗口一定按着），读一个窗口约 85 µs。
+    private func windowUnderFeetMoved(cur: ActiveOuting, feet: CGPoint) -> Bool {
+        guard let l = cur.world.windowLedges.first(where: { abs($0.y - feet.y) <= 2 && $0.contains(x: feet.x) }),
+              case .windowTop(let id, _) = l.kind,
+              let scanned = cur.world.windowFrames[id],
+              let nowRect = WindowProbe.cgFrame(of: id).map({ cur.space.fromCG($0) }) else { return false }
+        return abs(nowRect.minX - scanned.minX) > 0.5 || abs(nowRect.minY - scanned.minY) > 0.5
     }
 
     private func rescanWorld(cur: ActiveOuting) {
@@ -1009,10 +954,12 @@ final class EscapeDirector {
         cur.scanningWorld = true
         let sp = StageSpace.screen(for: cur.space.displayID).map { StageSpace(screen: $0) } ?? cur.space
         scanQueue.async { [weak self, weak cur] in
-            let w = WorldBuilder.capture(space: sp)
+            let scanned = WorldBuilder.capture(space: sp)
             DispatchQueue.main.async {
                 guard let self, let cur, self.active === cur else { return }
                 cur.scanningWorld = false
+                // 扫描可能是在拖窗口途中开始的：脚下那个窗口以每帧读到的最新位置为准
+                let w = cur.ride.align(scanned)
                 if w != cur.world {
                     cur.world = w
                     cur.phys = PhysicsWorld(w)
@@ -1048,14 +995,11 @@ final class EscapeDirector {
 // MARK: - 单次出走会话状态
 
 private final class ActiveOuting {
-    enum HomingKind { case hop, climb, drift, teleport }
-
     enum Phase {
         case handoffOut(stageFrame: Int)
         case script(start: Double, lastT: Double, lookAtPointer: Bool)
         case live(behavior: PalBehavior, enteredAt: Double, minStay: Double, maxStay: Double, starsOn: Bool)
-        case homing(kind: HomingKind, start: Double, duration: Double,
-                    from: CGPoint, fromCell: CGFloat, target: CGPoint, targetCell: CGFloat, v0: CGVector)
+        case homing(HomingMotion, start: Double)
         case handoffIn(framesRemaining: Int, target: CGPoint, targetCell: CGFloat)
         case aborting(start: Double, fromOpacity: CGFloat, lastFrame: PalFrame)
     }
@@ -1080,6 +1024,8 @@ private final class ActiveOuting {
     var lastRenderedFrame: PalFrame
     var nextWorldScan: Double = 0
     var scanningWorld = false
+    /// 站在别的 App 窗口上时跟着窗口走。
+    var ride = WindowRide()
 
     init(agent: AgentKind, tier: EscapeDirector.OutingTier, isDemo: Bool, stage: StageController, space: StageSpace,
          actor: PalActor, fx: StageFX, hit: HitWindowController, world: World, phys: PhysicsWorld,

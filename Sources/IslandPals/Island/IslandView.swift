@@ -1200,6 +1200,16 @@ struct PeekTasksView: View {
                     }
                 }
                 .frame(height: cardH, alignment: .top)
+                .background {
+                    // 记下卡片在面板里的位置：滚出卡片的吉祥物小格不接拖拽
+                    GeometryReader { g in
+                        let f = g.frame(in: .global)
+                        Color.clear
+                            .onAppear { model.taskCardRect = f }
+                            .onChange(of: f) { _, nf in model.taskCardRect = nf }
+                            .onDisappear { model.taskCardRect = .null }
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if canScrollTasks {
                         LinearGradient(
@@ -1254,6 +1264,11 @@ struct PeekTasksView: View {
                 },
                 onRemove: {
                     triggerSingleRemove(key: s.key, isFinished: false)
+                },
+                isSelected: model.mascotSelection.contains(s.key),
+                isOut: model.mascotsOut.contains(s.key),
+                onTileFrame: { [model] f in
+                    if let f { model.mascotTileRects[s.key] = f } else { model.mascotTileRects[s.key] = nil }
                 }
             )
         case .finished(let card):
@@ -2246,6 +2261,12 @@ struct SessionJumpRow: View {
     let isTrashOpen: Bool
     let onJump: () -> Void
     let onRemove: () -> Void
+    /// 按 ⌘ 点选中了（拖其中一只，选中的一起出去）。
+    var isSelected: Bool = false
+    /// 已经被拖到屏幕上：小格里只留淡影。
+    var isOut: Bool = false
+    /// 吉祥物小格在面板里的位置（面板内坐标）；消失时传 nil。只有进行中的任务行给，已完成的不能拖。
+    var onTileFrame: ((CGRect?) -> Void)? = nil
 
     private var agent: AgentKind {
         switch kind {
@@ -2283,13 +2304,14 @@ struct SessionJumpRow: View {
                 HStack(spacing: 12) {
                     ZStack(alignment: .bottomTrailing) {
                         let tile = RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        tile.fill(Color.black.opacity(0.30))
+                        tile.fill(isSelected ? agent.accent.opacity(0.22) : Color.black.opacity(0.30))
                         tile.strokeBorder(
-                            isFinished ? Color.white.opacity(0.10) : agent.accent.opacity(0.55),
-                            lineWidth: 0.5
+                            isSelected ? agent.accent
+                                : (isFinished ? Color.white.opacity(0.10) : agent.accent.opacity(0.55)),
+                            lineWidth: isSelected ? 1.5 : 0.5
                         )
                         PixelSprite(agent: agent, px: 2)
-                            .opacity(isFinished ? 0.45 : 1.0)
+                            .opacity(isFinished ? 0.45 : (isOut ? 0.14 : 1.0))
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         if showAlertBadge {
                             PixelIcon(rows: PixelGlyph.bang, px: 1, color: .white)
@@ -2299,6 +2321,22 @@ struct SessionJumpRow: View {
                         }
                     }
                     .frame(width: 40, height: 40)
+                    .background {
+                        if let onTileFrame {
+                            GeometryReader { g in
+                                let f = g.frame(in: .global)
+                                Color.clear
+                                    .onAppear { onTileFrame(f) }
+                                    .onChange(of: f) { _, nf in onTileFrame(nf) }
+                                    .onDisappear { onTileFrame(nil) }
+                            }
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.14), value: isSelected)
+                    .animation(.easeOut(duration: 0.2), value: isOut)
+                    .help(onTileFrame == nil ? "" : (isOut
+                        ? L("在屏幕上玩，一会儿自己回来", "Out on the screen; it comes back by itself")
+                        : L("拖到屏幕上；按住 ⌘ 点可以选几只一起拖", "Drag onto the screen; ⌘-click to pick several")))
 
                     switch kind {
                     case .active(let session, let activityLabel, let elapsedText, _):

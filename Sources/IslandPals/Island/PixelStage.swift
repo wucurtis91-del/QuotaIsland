@@ -95,6 +95,7 @@ final class PixelStageView: NSView {
                 if !active {
                     mascotRects.removeAll()
                     mascotHomes.removeAll()
+                    sessionHomes.removeAll()
                     if Self.primaryStageView === self { Self.primaryStageView = nil }
                 }
                 syncLink()
@@ -110,11 +111,14 @@ final class PixelStageView: NSView {
     var mascotRects: [AgentKind: CGRect] = [:]
     /// 当前帧各只吉祥物的 stand 基准槽位与格子大小（即便已出岛隐藏也保留，供回岛对准用）。
     var mascotHomes: [AgentKind: MascotHomeSlot] = [:]
+    /// 同上，按会话记（每个画出来的会话都有，不只每家第一只）：从面板拖出去的那几只回岛时对准自己的位置。
+    var sessionHomes: [String: MascotHomeSlot] = [:]
     /// 主紧凑舞台视图引用（label == "stage"），供出岛与岛内摸一摸查询实测坐标。
     static weak var primaryStageView: PixelStageView?
     /// 正在绘制的舞台视图在屏幕坐标系（AppKit 左下原点）下的矩形，供看鼠标与出岛使用。
     static var drawingScreenRect: CGRect = .zero
     fileprivate static var drawingHomes: [AgentKind: MascotHomeSlot] = [:]
+    fileprivate static var drawingSessionHomes: [String: MascotHomeSlot] = [:]
 
     private var registeredWindowID: ObjectIdentifier?
     private var ctx: CGContext?
@@ -227,6 +231,7 @@ final class PixelStageView: NSView {
         ctx.scaleBy(x: scale, y: -scale) // 与 SwiftUI Canvas 一致：原点左上，y 朝下，单位点
         var rects: [AgentKind: CGRect] = [:]
         PixelStageView.drawingHomes.removeAll(keepingCapacity: true)
+        PixelStageView.drawingSessionHomes.removeAll(keepingCapacity: true)
         PixelStageView.drawingScreenRect = window.convertToScreen(convert(bounds, to: nil))
         scene(Painter(cg: ctx), size, date, &rects)
         ctx.restoreGState()
@@ -234,6 +239,7 @@ final class PixelStageView: NSView {
         if label == "stage" {
             Self.primaryStageView = self
             mascotHomes = PixelStageView.drawingHomes
+            sessionHomes = PixelStageView.drawingSessionHomes
         }
 
         if memcmp(cur, prev, n) == 0 { return }
@@ -277,6 +283,31 @@ final class PixelStageView: NSView {
         let viewRect = NSRect(x: slot.rect.minX, y: bufHpt - slot.rect.maxY, width: slot.rect.width, height: slot.rect.height)
         let winRect = convert(viewRect, to: nil)
         let raw = window.convertToScreen(winRect)
+        let s = screen.backingScaleFactor
+        func snap(_ v: CGFloat) -> CGFloat { (v * s).rounded() / s }
+        let snapped = CGRect(x: snap(raw.minX), y: snap(raw.minY), width: snap(raw.width), height: snap(raw.height))
+        let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+        return StageMascotBox(agent: agent, rect: snapped, cell: slot.cell, displayID: displayID)
+    }
+
+    /// 同 `screenMascotBox(for:)`，按会话取：这个会话在岛上画在哪（AppKit 全局坐标）。没画出来返回 nil。
+    func screenMascotBox(forSession key: String, agent: AgentKind) -> StageMascotBox? {
+        guard let slot = sessionHomes[key] else { return nil }
+        return screenBox(slot: slot, agent: agent)
+    }
+
+    /// 岛上随便哪一只的位置：这个会话没画在岛上（岛样式只画第一只）时，往这里回去。
+    func anyScreenMascotBox(agent: AgentKind) -> StageMascotBox? {
+        guard let slot = sessionHomes.values.min(by: { $0.rect.minX < $1.rect.minX }) else { return nil }
+        return screenBox(slot: slot, agent: agent)
+    }
+
+    private func screenBox(slot: MascotHomeSlot, agent: AgentKind) -> StageMascotBox? {
+        guard active, let window, let screen = window.screen ?? NSScreen.main else { return nil }
+        guard slot.rect.width > 0, slot.rect.height > 0 else { return nil }
+        let bufHpt = (bufH > 0 && bufScale > 0) ? (CGFloat(bufH) / bufScale) : bounds.height
+        let viewRect = NSRect(x: slot.rect.minX, y: bufHpt - slot.rect.maxY, width: slot.rect.width, height: slot.rect.height)
+        let raw = window.convertToScreen(convert(viewRect, to: nil))
         let s = screen.backingScaleFactor
         func snap(_ v: CGFloat) -> CGFloat { (v * s).rounded() / s }
         let snapped = CGRect(x: snap(raw.minX), y: snap(raw.minY), width: snap(raw.width), height: snap(raw.height))
@@ -373,13 +404,15 @@ enum StageScenes {
                 let cell: CGFloat = h * 2 > barH - 6 ? (barH - 6) / h : 2
                 let homeX = slotX + cell + CGFloat(st.ax) * cell
                 let isPrimary = PixelStageView.drawingHomes[s.agent] == nil
+                let sb = PackPainterMath.poseBox(st, homeX: homeX + slide, baseY: baseY, cell: cell)
+                let slot = PixelStageView.MascotHomeSlot(
+                    rect: CGRect(x: sb.x, y: sb.y, width: sb.w, height: sb.h),
+                    cell: cell
+                )
                 if isPrimary {
-                    let sb = PackPainterMath.poseBox(st, homeX: homeX + slide, baseY: baseY, cell: cell)
-                    PixelStageView.drawingHomes[s.agent] = PixelStageView.MascotHomeSlot(
-                        rect: CGRect(x: sb.x, y: sb.y, width: sb.w, height: sb.h),
-                        cell: cell
-                    )
+                    PixelStageView.drawingHomes[s.agent] = slot
                 }
+                PixelStageView.drawingSessionHomes[s.key] = slot
                 var roomL = max(0, Int(floor(homeX / cell)))
                 var roomR = max(0, Int(floor((size.width - homeX) / cell)) - 1)
                 if onStage.count > 1 {
