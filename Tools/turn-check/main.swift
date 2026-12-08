@@ -31,6 +31,9 @@ check(TurnSignals.isAutoWake(prompt: "<task-notification>\n<task-id>b3q</task-id
 check(TurnSignals.isAutoWake(prompt: "Another Claude session sent a message: <cross-session-message from=\"x\">"), "别的会话发来的消息算系统叫醒")
 check(TurnSignals.isAutoWake(prompt: "  <side-sessions-event>…"), "side-sessions 事件算系统叫醒")
 check(TurnSignals.isAutoWake(prompt: "[SYSTEM NOTIFICATION - NOT USER INPUT]"), "系统通知算系统叫醒")
+check(TurnSignals.isAutoWake(prompt: "[Cross-session idle notice] \"QuotaIsland\", which you asked to be notified about, is idle now"), "别的会话空闲通知算系统叫醒")
+check(TurnSignals.isAutoWake(prompt: "[auto-continue] The usage limit that stopped your last turn has reset."), "额度恢复后自动接着干算系统叫醒")
+check(!TurnSignals.isAutoWake(prompt: "<scheduled-task name=\"daily-practice-paper\">"), "定时任务是新的活，不算叫醒")
 check(!TurnSignals.isAutoWake(prompt: "三家ai那种分阶段完成的任务"), "你自己发的话不算")
 check(!TurnSignals.isAutoWake(prompt: "看看 <task-notification> 是什么"), "话里提到标记但不是开头，不算")
 

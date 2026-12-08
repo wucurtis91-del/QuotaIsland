@@ -12,9 +12,12 @@ public enum TurnSignals {
     // MARK: 系统自己把会话叫醒的消息
 
     /// 不是你发的、是系统把会话叫醒的消息开头（后台任务做完、别的会话发来消息、CI 事件……）。
+    /// "[cross-session" 是别的会话停下时发来的「它空闲了」通知（[Cross-session idle notice]）；
+    /// "[auto-continue]" 是额度恢复后自动接着干上一件事。
     static let autoWakePrefixes = [
         "<task-notification", "<cross-session-message", "another claude session sent a message",
         "<side-sessions-event", "<ci-monitor-event", "[system notification",
+        "[cross-session", "[auto-continue]",
     ]
 
     public static func isAutoWake(prompt: String) -> Bool {
