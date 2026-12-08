@@ -462,6 +462,27 @@ final class IslandModel: ObservableObject {
         )
     }
 
+    /// 面板要是展开会占哪块（只算，不改状态）。收起时拿着吉祥物靠近岛，用它判断「是不是要放回岛上」：
+    /// 用户是照着展开后的样子（任务上方那只的位子、任务行）去放的，不是照着那条细药丸。
+    func expandedLayout(store: SessionStore, monitor: MonitorHub) -> IslandLayout? {
+        guard presented else { return nil }
+        let footerCols: [QuotaFooterColumn] = (peekTab == .tasks && settings.showPeekQuotaBar)
+            ? footerColumns(for: monitor)
+            : []
+        let ps = IslandModel.peekSize(
+            tab: peekTab,
+            taskRows: store.visibleSessions.count + store.visibleFinished.count,
+            showQuotaBar: settings.showPeekQuotaBar,
+            footerColumns: footerCols,
+            usageContentHeight: usageContentHeight
+        )
+        return IslandLayout.compute(
+            geo: geo, settings: settings, sessions: store.visibleSessions.count, hasBurst: false,
+            peek: true, peekHeight: ps.height, peekWidth: ps.width, replyHeight: nil,
+            system: (!settings.placement.isCorner && geo.style == .island) ? systemRect() : nil
+        )
+    }
+
     private func systemRect() -> CGRect? {
         if let a = systemActivity { return a }
         guard systemFirst, !systemVisible || Date().timeIntervalSince(systemFirstSince) < 2.5 else { return nil }

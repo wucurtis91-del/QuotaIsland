@@ -57,6 +57,13 @@ final class DragOutDirector {
 
     var isActive: Bool { !pals.isEmpty }
     var outKeys: [String] { pals.map(\.key) }
+    /// 有一只正被鼠标拎在手上（刚从岛上 / 任务行拎出来，或者在屏幕上又被抓起来）：岛这边据此在靠近时展开面板。
+    var isCarrying: Bool {
+        pals.contains { pal in
+            if case .live(let b) = pal.phase { return b.isHeld }
+            return false
+        }
+    }
 
     init(host: DragOutHost) {
         self.host = host
@@ -337,12 +344,12 @@ final class DragOutDirector {
             pal.hit.apply(pal.gate.decide(now: now, pal: beh.rect, pointerDistance: beh.sense.distance,
                                           held: beh.isHeld, interactive: interactive && !carriedFromPanel))
 
-            // 松手：落在岛上或展开着的面板上 = 放回去，直接回家
+            // 松手：落在岛上或展开着的面板上 = 放回去，直接顺滑地落回自己的位子
             if wasHeld, !beh.isHeld {
                 if pal.releasedAt == nil { pal.releasedAt = now }
                 if host?.dragOutDropsIntoPanel(NSEvent.mouseLocation) == true {
                     pal.phase = .live(beh)
-                    goHome(pal, beh: beh, now: now, space: space, force: true)
+                    goHome(pal, beh: beh, now: now, space: space, force: true, settle: true)
                     return
                 }
             }
@@ -368,8 +375,10 @@ final class DragOutDirector {
                     let r = space.fromAppKit(box.rect)
                     let target = CGPoint(x: r.midX, y: r.maxY)
                     if hypot(target.x - motion.target.x, target.y - motion.target.y) > 3 {
-                        let m2 = HomingMotion.plan(agent: pal.agent, from: pal.lastFrame.pos, fromCell: pal.lastFrame.cell,
-                                                   target: target, targetCell: box.cell)
+                        let m2 = motion.kind == .settle
+                            ? HomingMotion.settle(from: pal.lastFrame, target: target, targetCell: box.cell)
+                            : HomingMotion.plan(agent: pal.agent, from: pal.lastFrame.pos, fromCell: pal.lastFrame.cell,
+                                                target: target, targetCell: box.cell)
                         pal.phase = .homing(m2, start: now, replans: replans + 1)
                         return step(pal, now: now, dt: dt, ptr: ptr, interactive: interactive, space: space)
                     }
@@ -409,7 +418,8 @@ final class DragOutDirector {
     }
 
     /// 回家：问岛要位置；暂时回不去就等（最多等 20 秒，之后原地淡出）。`force`：放回面板时立刻回，不等空闲。
-    private func goHome(_ pal: FreePal, beh: PalBehavior, now: Double, space: StageSpace, force: Bool) {
+    /// `settle`：是用户亲手放回岛上的，从手里那一帧直接滑进位子（不爬不跳）。
+    private func goHome(_ pal: FreePal, beh: PalBehavior, now: Double, space: StageSpace, force: Bool, settle: Bool = false) {
         if !force, now - pal.lastHomeCheck < 0.5 { return }
         pal.lastHomeCheck = now
         guard let box = host?.dragOutHome(for: pal.key, agent: pal.agent), box.displayID == space.displayID else {
@@ -423,8 +433,11 @@ final class DragOutDirector {
         pal.fx.setStars(above: nil)
         pal.starsOn = false
         let r = space.fromAppKit(box.rect)
-        let motion = HomingMotion.plan(agent: pal.agent, from: b.body.pos, fromCell: b.cfg.cell,
-                                       target: CGPoint(x: r.midX, y: r.maxY), targetCell: box.cell)
+        let target = CGPoint(x: r.midX, y: r.maxY)
+        let motion = settle
+            ? HomingMotion.settle(from: pal.lastFrame, target: target, targetCell: box.cell)
+            : HomingMotion.plan(agent: pal.agent, from: b.body.pos, fromCell: b.cfg.cell,
+                                target: target, targetCell: box.cell)
         pal.phase = .homing(motion, start: now, replans: 0)
     }
 

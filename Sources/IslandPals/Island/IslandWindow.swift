@@ -26,6 +26,14 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     private var pettingDownAt: (start: CGPoint, local: CGPoint)?
     /// 岛上那只已经被拎出去、鼠标还没松：这期间的拖动和松手都归拖出管，不展开面板。
     private var islandDragging = false
+    /// 是从岛上（不是任务行）拎出去的那几只：面板开着时回任务上方它原来站的地方，而不是任务行的小格。
+    private var islandOriginKeys: Set<String> = []
+    /// 拿着吉祥物靠近岛时自动展开面板（见 updateCarrySpring）。
+    private var springWork: DispatchWorkItem?
+    /// 这次拿着时指针离开过岛：刚从岛上拎起来指针本来就在岛上，不算「靠近」。
+    private var springArmed = false
+    /// 面板是被「拿着靠近」打开的：拿着离开就收回去。
+    private var springOpened = false
     private var petClickTimes: [AgentKind: [Double]] = [:]
     private var lastUserAppClickAt: Double = -Double.infinity
     private var globalMouseMonitor: Any?
@@ -341,6 +349,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
                 self?.pettingDownAt = nil
                 self?.islandDragging = false
                 self?.tilePress = nil
+                self?.endCarrySpring()
             }
             self?.handlePointerEvent()
         }
@@ -622,7 +631,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
                     guard let self else { return }
                     self.hoverWork = nil
                     guard CACurrentMediaTime() >= self.suppressHoverExpandUntil,
-                          !self.islandDragging,
+                          !self.islandDragging, !(self.dragOut?.isCarrying ?? false),
                           !self.model.peek, !self.model.pinned,
                           Settings.shared.hoverPeek,
                           self.store.burst == nil, self.store.pendingRequest == nil else { return }
@@ -686,6 +695,8 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     }
 
     private func handleLocalMouseEvent(_ event: NSEvent) -> NSEvent? {
+        if event.type == .leftMouseDragged { updateCarrySpring() }
+        if event.type == .leftMouseUp { endCarrySpring() }
         if handleTileMouseEvent(event) { return nil }
         if event.type == .leftMouseDown {
             // 在面板里点过：AppKit 会让面板拿键盘，记成「点的」，鼠标移开时正在写的备注不被打断。
@@ -756,6 +767,76 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         }
         petSuppressWork = suppressWork
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: suppressWork)
+    }
+
+    // MARK: 拿着吉祥物回岛
+
+    /// 拿着吉祥物（刚从岛上 / 任务行拎出来，或者在屏幕上又抓起来的）靠近岛：面板自己展开，
+    /// 看得见任务上方它的位子和任务行，松手就放回去；拿着又离开了，由这里打开的面板再收回去。
+    /// 刚从岛上拎起来时指针本来就在岛上，要先离开一次才算「靠近」。悬停展开关掉时也不自动展开（放回去照样算）。
+    private func updateCarrySpring() {
+        guard let dragOut, dragOut.isCarrying, !model.pinned, Settings.shared.hoverPeek,
+              store.burst == nil, store.pendingRequest == nil else {
+            if !(dragOut?.isCarrying ?? false) { springArmed = false }
+            springWork?.cancel()
+            springWork = nil
+            return
+        }
+        let inZone = dropBackZoneContains(NSEvent.mouseLocation)
+        if !inZone { springArmed = true }
+        if model.peek {
+            springWork?.cancel()
+            springWork = nil
+            if springOpened, !inZone {
+                springOpened = false
+                model.peek = false
+                model.peekTab = .tasks
+                updateMousePassthrough()
+            }
+            return
+        }
+        guard springArmed, inZone else {
+            springWork?.cancel()
+            springWork = nil
+            return
+        }
+        guard springWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.springWork = nil
+            guard self.dragOut?.isCarrying == true, !self.model.peek, !self.model.pinned,
+                  self.dropBackZoneContains(NSEvent.mouseLocation) else { return }
+            self.cancelHoverTimers()
+            self.springOpened = true
+            self.model.peek = true
+            self.updateMousePassthrough()
+        }
+        springWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+    }
+
+    private func endCarrySpring() {
+        springWork?.cancel()
+        springWork = nil
+        springArmed = false
+        springOpened = false
+    }
+
+    /// 这个位置（AppKit 全局坐标）算不算「岛上」：拿着经过时决定要不要展开面板，松手时决定是不是放回去。
+    /// 看得见的岛四周留宽（收起时药丸和小气泡 28pt，展开时面板 10pt）；收起时再加上面板展开后会占的那块，
+    /// 因为用户是照着展开后的样子（任务上方、任务行）去放的。
+    private func dropBackZoneContains(_ p: CGPoint) -> Bool {
+        guard model.presented else { return false }
+        let cur = model.layout(store: store, monitor: MonitorHub.shared)
+        guard cur.mode != .hidden else { return false }
+        let f = panel.frame
+        let local = CGPoint(x: p.x - f.minX, y: f.maxY - p.y)
+        let pad: CGFloat = cur.mode == .compact ? 28 : 10
+        if cur.rect.insetBy(dx: -pad, dy: -pad).contains(local) { return true }
+        if let b = cur.bubble, b.insetBy(dx: -pad, dy: -pad).contains(local) { return true }
+        if cur.mode == .compact, let ex = model.expandedLayout(store: store, monitor: MonitorHub.shared),
+           ex.rect.insetBy(dx: -10, dy: -10).contains(local) { return true }
+        return false
     }
 
     // MARK: 把吉祥物拖到屏幕上：从任务行的小格，或者直接从岛上那只（⌘ 点可多选）
@@ -835,8 +916,12 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         let members: [DragOutDirector.Member] = keys.compactMap { key in
             guard !model.mascotsOut.contains(key),
                   let s = sessions.first(where: { $0.key == key }) else { return nil }
-            if let lead, lead.key == key { return lead }
+            if let lead, lead.key == key {
+                islandOriginKeys.insert(key)
+                return lead
+            }
             guard let r = model.mascotTileRects[key] else { return nil }
+            islandOriginKeys.remove(key)
             return DragOutDirector.Member(key: key, agent: s.agent, tileRect: panelLocalToScreen(r))
         }
         guard !members.isEmpty else { return false }
@@ -877,8 +962,13 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     func dragOutHome(for key: String, agent: AgentKind) -> StageMascotBox? {
         guard let screen = panel.screen else { return nil }
         let displayID = StageSpace(screen: screen).displayID
-        // 面板开着、这一行看得见：回到任务行的小格里
         if model.peek || model.pinned {
+            // 从岛上拎走的：回任务上方它原来站的地方（顶栏里画着它的话）
+            if islandOriginKeys.contains(key), let sv = PixelStageView.primaryStageView,
+               let box = sv.screenMascotBox(forSession: key, agent: agent) {
+                return box
+            }
+            // 从任务行拎走的（或顶栏里没画它）：这一行看得见就回任务行的小格里
             guard model.peekTab == .tasks, let r = model.mascotTileRects[key], !model.taskCardRect.isNull,
                   model.taskCardRect.intersection(r).height >= r.height * 0.6 else { return nil }
             let body = PalFrame.bodySize(agent: agent, cell: DragOutDirector.tileCell)
@@ -900,17 +990,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     }
 
     func dragOutDropsIntoPanel(_ p: CGPoint) -> Bool {
-        guard model.presented else { return false }
-        let cur = model.layout(store: store, monitor: MonitorHub.shared)
-        guard cur.mode != .hidden else { return false }
-        let f = panel.frame
-        let local = CGPoint(x: p.x - f.minX, y: f.maxY - p.y)
-        // 拖回岛上就回家。收起时岛只是一条药丸，松手位置差一点就算没放上去，所以留宽：
-        // 药丸（和旁边那个小气泡）四周 28pt 内都算；面板开着时面板本身就够大，留 10pt。
-        let pad: CGFloat = cur.mode == .compact ? 28 : 10
-        if cur.rect.insetBy(dx: -pad, dy: -pad).contains(local) { return true }
-        if let b = cur.bubble, b.insetBy(dx: -pad, dy: -pad).contains(local) { return true }
-        return false
+        dropBackZoneContains(p)
     }
 
     func dragOutSetHidden(_ key: String, _ hidden: Bool) {
@@ -919,6 +999,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             model.mascotsOut.insert(key)
         } else {
             model.mascotsOut.remove(key)
+            islandOriginKeys.remove(key)
         }
     }
 

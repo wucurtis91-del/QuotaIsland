@@ -4,7 +4,8 @@ import Foundation
 /// 回岛的那一小段：机器人传送回去，四角星飘回去，螃蟹近处爬回去、远了跳回去。
 /// 纯计算：给时间，吐一帧；出岛导演和拖出来的那几只共用。
 struct HomingMotion {
-    enum Kind { case hop, climb, drift, teleport }
+    /// settle：被放回岛上的那一下，从手里那一帧顺滑地落进自己的位子（见 `settle(from:target:targetCell:)`）。
+    enum Kind { case hop, climb, drift, teleport, settle }
 
     let agent: AgentKind
     let kind: Kind
@@ -14,6 +15,22 @@ struct HomingMotion {
     let target: CGPoint
     let targetCell: CGFloat
     let v0: CGVector
+    /// settle 用：松手那一帧的倾斜、转轴和姿势，头一小段还保持着，之后摆正成 stand。
+    var fromRotation: CGFloat = 0
+    var fromPivotTop = false
+    var fromContent: PalContent? = nil
+
+    /// 放回岛上：不爬不跳，从手里那一帧（带着晃的角度）减速滑进自己的位子，同时缩到岛上的大小、摆正。
+    /// 离得越近越快（0.18–0.34 秒），手一松就像被轻轻放进去。
+    static func settle(from f: PalFrame, target: CGPoint, targetCell: CGFloat) -> HomingMotion {
+        let dist = hypot(target.x - f.pos.x, target.y - f.pos.y)
+        var m = HomingMotion(agent: f.look.agent, kind: .settle, duration: min(0.34, max(0.18, Double(dist / 900))),
+                             from: f.pos, fromCell: f.cell, target: target, targetCell: targetCell, v0: .zero)
+        m.fromRotation = f.rotation
+        m.fromPivotTop = f.pivotTop
+        m.fromContent = f.look.content
+        return m
+    }
 
     static func plan(agent: AgentKind, from: CGPoint, fromCell: CGFloat, target: CGPoint, targetCell: CGFloat) -> HomingMotion {
         let dist = hypot(target.x - from.x, target.y - from.y)
@@ -54,11 +71,13 @@ struct HomingMotion {
         let u = min(1.0, max(0.0, elapsed / max(0.001, duration)))
         guard u < 1.0 else { return nil }
 
-        let cell = fromCell + (targetCell - fromCell) * CGFloat(u)
+        var cell = fromCell + (targetCell - fromCell) * CGFloat(u)
         let pos: CGPoint
         let content: PalContent
-        let flipX = target.x < from.x - 1
+        var flipX = target.x < from.x - 1
         let outlined = u < 0.94
+        var rotation: CGFloat = 0
+        var pivotTop = false
 
         switch kind {
         case .teleport:
@@ -84,6 +103,14 @@ struct HomingMotion {
             let b = PalPhysics.ballistic(from: from, v0: v0, gravity: g, at: CGFloat(elapsed))
             pos = b.pos
             content = StageSpriteCache.clipContent(for: agent, path: "stage.fall", elapsed: elapsed)?.content ?? .stand(eyeDX: 0, eyeDY: 0)
+        case .settle:
+            let e = Ease.easeOut.apply(CGFloat(u))
+            pos = CGPoint(x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e)
+            cell = fromCell + (targetCell - fromCell) * e
+            content = (u < 0.3 ? fromContent : nil) ?? .frozenStand
+            flipX = false
+            rotation = fromRotation * (1 - e)
+            pivotTop = fromPivotTop
         }
 
         return PalFrame(
@@ -91,7 +118,8 @@ struct HomingMotion {
             cell: cell,
             sx: 1, sy: 1,
             look: PalLook(agent: agent, content: content, flipX: flipX, outlined: outlined),
-            rotation: 0, pivotTop: false, opacity: 1
+            rotation: rotation, pivotTop: pivotTop, opacity: 1,
+            snapCell: kind != .settle
         )
     }
 
