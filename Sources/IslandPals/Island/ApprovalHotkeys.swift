@@ -2,12 +2,14 @@ import AppKit
 import Carbon.HIToolbox
 import Combine
 
-/// 批准卡片的全局快捷键：卡片在岛上时 ⌥⌘↩ 允许本次、⌥⌘− 拒绝，鼠标在哪、哪个应用在前面都能按。
+/// 岛上卡片的全局快捷键，鼠标在哪、哪个应用在前面都能按：
+/// 批准卡片 ⌥⌘↩ 允许本次、⌥⌘− 拒绝；提问卡片 ⌥⌘1~4 选第几项、⌥⌘↩ 提交（没选就用第一项）、⌥⌘− 跳过。
 ///
 /// 为什么带 ⌥：注册上以后这两个组合键在所有应用里都归卡片。⌘↩ 在聊天软件、邮件里是「发送」，
 /// 你给别人发消息时会顺手把卡片允许掉；⌘− 是浏览器、Claude、编辑器的缩小。
 /// ⌥⌘↩ 也有人用：VS Code 一家（Cursor、Windsurf、Antigravity……）的「全部替换」、Xcode 的「显示画布」。
 /// 这些应用在最前面时不注册 ⌥⌘↩（按了照常是它们自己的功能），卡片上的 ⌥⌘↩ 变暗，要鼠标移到卡片上才能按。
+/// ⌥⌘1~4 同理：VS Code 一家是切编辑器分栏、Xcode 是切检查器，它们在最前面时也不注册。
 /// ⌥⌘− 只有系统「缩放」辅助功能打开快捷键后才用，拒绝按错了也不会出事，一直注册。
 ///
 /// 用 Carbon 的 RegisterEventHotKey：只认这两个组合键，不监听别的按键，也不用辅助功能 / 输入监控权限。
@@ -21,8 +23,16 @@ import Combine
 @MainActor
 final class ApprovalHotkeys: ObservableObject {
     enum Action: UInt32 {
-        case allow = 1
-        case deny = 2
+        case allow = 1      // ⌥⌘↩
+        case deny = 2       // ⌥⌘−
+        case option1 = 11   // ⌥⌘1 … ⌥⌘4：提问卡片上的第几项
+        case option2 = 12
+        case option3 = 13
+        case option4 = 14
+
+        static let options: [Action] = [.option1, .option2, .option3, .option4]
+        /// 选项从 0 数；不是选项键时为 nil。
+        var optionIndex: Int? { Self.options.firstIndex(of: self) }
     }
 
     static let shared = ApprovalHotkeys()
@@ -39,7 +49,7 @@ final class ApprovalHotkeys: ObservableObject {
     private static let graceAfterClose: TimeInterval = 1.5
     /// 组合键：⌥⌘ 加回车 / 减号键。改这里要一起改按钮上标的「⌥⌘↩」「⌥⌘−」。
     private static let modifiers = UInt32(cmdKey | optionKey)
-    /// 自己也用 ⌥⌘↩ 的应用（小写的 bundle id）：它们在最前面时不抢这个键。
+    /// 自己也用 ⌥⌘↩、⌥⌘1~4 的应用（小写的 bundle id）：它们在最前面时不抢这些键。
     private static let allowConflictBundles: Set<String> = [
         "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.vscodium",
         "com.todesktop.230313mzl4w4u92",   // Cursor
@@ -50,8 +60,10 @@ final class ApprovalHotkeys: ObservableObject {
 
     /// 现在接快捷键的卡片。同一张卡可能挂上不止一次（视图重建），记次数，全挂下来才算走了。
     private var owner: (id: String, count: Int)?
-    /// 最近一张卡要不要 ⌥⌘↩（高风险的不要）。卡片收起后的缓冲时间里沿用。
+    /// 最近一张卡要哪些键：⌥⌘↩（高风险的批准不要）、⌥⌘−（不支持跳过的提问不要）、几个选项键。卡片收起后的缓冲时间里沿用。
     private var allowWanted = false
+    private var denyWanted = true
+    private var optionsWanted = 0
     private var refs: [Action: (ref: EventHotKeyRef, keyCode: UInt32)] = [:]
     private var installed = false
     /// 按下还没松开的键：按住不放时系统可能连发，只认第一下；换到排队的下一张卡也不会被连发的那几下允许掉。
@@ -61,17 +73,28 @@ final class ApprovalHotkeys: ObservableObject {
 
     private init() {}
 
-    /// 卡片出现时调用。
-    func attach(id: String, allowEnabled: Bool) {
+    /// 卡片出现时调用。options：提问卡片当前这道题有几个选项（批准卡片是 0）。
+    func attach(id: String, allowEnabled: Bool, denyEnabled: Bool = true, options: Int = 0) {
         if let o = owner, o.id == id {
             owner = (id, o.count + 1)
         } else {
             owner = (id, 1)
         }
         allowWanted = allowEnabled
+        denyWanted = denyEnabled
+        optionsWanted = min(max(options, 0), Action.options.count)
         releaseWork?.cancel()
         releaseWork = nil
         installIfNeeded()
+        sync()
+    }
+
+    /// 提问卡片翻到下一题时调用：这道题的选项数可能不一样。
+    func setOptions(_ count: Int, for id: String) {
+        guard owner?.id == id else { return }
+        let n = min(max(count, 0), Action.options.count)
+        guard n != optionsWanted else { return }
+        optionsWanted = n
         sync()
     }
 
@@ -109,15 +132,20 @@ final class ApprovalHotkeys: ObservableObject {
     }
 
     /// 按现在的情况注册 / 注销：有卡片（或在收起后的缓冲时间里）才接；
-    /// ⌥⌘↩ 还要这张卡要、前台应用自己不用；⌥⌘− 注册在当前键盘布局里打出「-」的那个键上。
+    /// ⌥⌘↩、⌥⌘1~4 还要这张卡要、前台应用自己不用；⌥⌘− 注册在当前键盘布局里打出「-」的那个键上。
+    /// 数字用的是键的位置（第一排 1~4 那几个键），法语键盘不按 Shift 也一样。
     private func sync() {
         let active = owner != nil || releaseWork != nil
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.lowercased() ?? ""
-        let allowCode: UInt32? = (active && allowWanted && !Self.allowConflictBundles.contains(front))
-            ? UInt32(kVK_Return) : nil
-        let denyCode: UInt32? = active ? Self.minusKeyCode() : nil
+        let conflict = Self.allowConflictBundles.contains(front)
+        let allowCode: UInt32? = (active && allowWanted && !conflict) ? UInt32(kVK_Return) : nil
+        let denyCode: UInt32? = (active && denyWanted) ? Self.minusKeyCode() : nil
         setRegistered(.allow, keyCode: allowCode)
         setRegistered(.deny, keyCode: denyCode)
+        let digitCodes = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4]
+        for (i, a) in Action.options.enumerated() {
+            setRegistered(a, keyCode: (active && !conflict && i < optionsWanted) ? UInt32(digitCodes[i]) : nil)
+        }
         let now = Set(refs.keys)
         if live != now { live = now }
     }

@@ -414,9 +414,10 @@ final class IslandModel: ObservableObject {
                 }
                 return h
             }.max() ?? 210
-            return min(410, max(210, tallest))
+            // 页脚一行（跳过、快捷键提示、排队数）：间距 10 + 一行小字
+            return min(434, max(210, tallest + 24))
         }
-        var h: CGFloat = 122
+        var h: CGFloat = 146   // 同上，含页脚一行
         let opts = Array(req.options.prefix(4))
         if opts.isEmpty {
             h += 2 * 28.5
@@ -425,7 +426,7 @@ final class IslandModel: ObservableObject {
                 h += (opt.detail?.isEmpty == false) ? 42 : 28.5
             }
         }
-        return min(360, max(190, h))
+        return min(384, max(214, h))
     }
 
     func layout(store: SessionStore, monitor: MonitorHub) -> IslandLayout {

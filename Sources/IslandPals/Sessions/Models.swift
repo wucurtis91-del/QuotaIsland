@@ -193,6 +193,8 @@ struct PendingRequest: Identifiable, Equatable {
     var subagentId: String? = nil
     /// 允许之后才算数的小动画（Antigravity 的 git push / commit 在批准前就报上来了）。
     var onAllowKind: String? = nil
+    /// 能在岛上「跳过」的提问（Claude 的 AskUserQuestion 走 PermissionRequest 时，回一个带说明的拒绝，和它自己的「跳过」一样）。
+    var canSkip: Bool = false
 }
 
 /// 审批卡片上要给你看的东西。都来自钩子当场传来的工具参数，只在内存里。

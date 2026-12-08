@@ -72,19 +72,39 @@ final class SessionStore: ObservableObject {
         workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     }
 
-    /// 收着的请求里，那家 AI 已经不在最前面的（你换了应用或桌面），弹到岛上。
+    /// 收着的请求里，你已经没在看那个会话的（换了应用、换了桌面、在 Claude 里换到别的会话），弹到岛上。
     private func wakeDormantRequests() {
-        guard !dormantRequests.isEmpty else { return }
+        guard !dormantRequests.isEmpty else { updateDormantPoll(); return }
         var still: [PendingRequest] = []
         for req in dormantRequests {
             let s = sessions.first(where: { $0.key == req.sessionKey }) ?? req.session
-            if settings.autoQuickReply, settings.isEnabled(req.agent), SessionJumper.isAgentFrontmost(req.agent, session: s) {
+            if settings.autoQuickReply, settings.isEnabled(req.agent),
+               s.map(SessionJumper.isSessionInView) ?? SessionJumper.isAgentFrontmost(req.agent, session: nil) {
                 still.append(req)
             } else {
                 enqueueRequest(req)
             }
         }
         dormantRequests = still
+        updateDormantPoll()
+    }
+
+    /// 在 Claude 里换会话不会有「换了应用」的通知：收着请求时每半秒看一眼 Claude 窗口里显示的是哪个会话
+    /// （只在配置文件变了时才真去读）。没有收着的请求就停。
+    private var dormantPoll: Timer?
+
+    private func updateDormantPoll() {
+        if dormantRequests.isEmpty {
+            dormantPoll?.invalidate()
+            dormantPoll = nil
+        } else if dormantPoll == nil {
+            let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.wakeDormantRequests() }
+            }
+            t.tolerance = 0.15
+            RunLoop.main.add(t, forMode: .common)
+            dormantPoll = t
+        }
     }
 
     var visibleSessions: [PalSession] {
@@ -223,6 +243,16 @@ final class SessionStore: ObservableObject {
             guard reply(req.id, payload) == true else { notDelivered(req); return }
         }
         finishRequest(req, sentTitle: L("已发送回复", "Reply Sent"), subtitle: answer)
+    }
+
+    /// 提问卡片上的「跳过」：告诉那家 AI 你不选，让它自己判断着往下走（和 Claude 自己提问框里的「跳过」一样）。
+    /// - Parameter id: 按的是哪一张卡片；已经换成别的卡就不作数。
+    func skipQuestion(id: String) {
+        guard let req = pendingRequest, req.id == id, req.canSkip, !cardJustSwapped else { return }
+        if req.canReplyDirectly {
+            guard reply(req.id, ["action": "skip"]) == true else { notDelivered(req); return }
+        }
+        finishRequest(req, sentTitle: L("已跳过", "Skipped"), subtitle: req.questions.first?.question ?? req.prompt)
     }
 
     /// 岛上批准的三种回答。
@@ -522,7 +552,13 @@ final class SessionStore: ObservableObject {
                 let reason = (e["question"] as? String) ?? (tool == "AskUserQuestion" ? L("有个问题要你回答", "Needs your answer") : L("等你看一下计划", "Waiting for plan review"))
                 setWaiting(key, agent, reason: reason, suppressBurst: expectReply)
                 if expectReply, let reqId {
-                    maybePopupQuickReply(reqId: reqId, session: sess, kind: .question, event: e)
+                    if agent == .claude && (tool ?? "").lowercased() == "askuserquestion" {
+                        // 紧接着会来 PermissionRequest：在那儿弹卡片。那条钩子和 Claude 自己的提问框同时跑，
+                        // 两边哪边答都行；这里拦住的话，Claude 窗口里就看不到问题了。
+                        reply(reqId, ["action": "passthrough"])
+                    } else {
+                        maybePopupQuickReply(reqId: reqId, session: sess, kind: .question, event: e)
+                    }
                 }
             } else {
                 update(key) {
@@ -563,7 +599,8 @@ final class SessionStore: ObservableObject {
             if expectReply, let reqId {
                 // Claude 显示自己的批准 / 提问框时钩子是同时跑的（你在它那边答了，它就把钩子断开），所以可以先收着。
                 maybePopupQuickReply(reqId: reqId, session: sess, kind: reqKind, event: e,
-                                     holdWhileFrontmost: agent == .claude && event == "PermissionRequest")
+                                     holdWhileFrontmost: agent == .claude && event == "PermissionRequest",
+                                     canSkip: agent == .claude && isQuestion)
             }
         case "Notification":
             let nt = (e["ntype"] as? String ?? "").lowercased()
@@ -606,14 +643,15 @@ final class SessionStore: ObservableObject {
     ///   只给那家 AI 会同时显示自己对话框的钩子用；会卡住它的钩子收着，它自己的窗口里就看不到问题了。
     @discardableResult
     private func maybePopupQuickReply(reqId: String, session: PalSession, kind: PendingRequestKind, event e: [String: Any],
-                                      onAllowKind: String? = nil, holdWhileFrontmost: Bool = false) -> Bool {
+                                      onAllowKind: String? = nil, holdWhileFrontmost: Bool = false,
+                                      canSkip: Bool = false) -> Bool {
         guard settings.autoQuickReply, settings.isEnabled(session.agent) else {
             reply(reqId, ["action": "passthrough"])
             return false
         }
-        // 你正看着这个 AI 软件（它在最前台）：问题就在眼前，不弹卡片打扰。
-        // 能收着的先收着，你换到别的应用或桌面时还没答，再弹到岛上；不能收着的直接交回给它。
-        let agentFrontmost = SessionJumper.isAgentFrontmost(session.agent, session: session)
+        // 你正看着这个会话（Claude 桌面版要窗口里显示的就是它，其他家看软件在不在最前面）：问题就在眼前，不弹卡片打扰。
+        // 能收着的先收着，你换到别的会话、应用或桌面时还没答，再弹到岛上；不能收着的直接交回给它。
+        let agentFrontmost = SessionJumper.isSessionInView(session)
         if agentFrontmost && !holdWhileFrontmost {
             reply(reqId, ["action": "passthrough"])
             return false
@@ -679,10 +717,12 @@ final class SessionStore: ObservableObject {
             session: session,
             approval: approval,
             subagentId: (e["subagentId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-            onAllowKind: onAllowKind
+            onAllowKind: onAllowKind,
+            canSkip: canSkip
         )
         if agentFrontmost {
             dormantRequests.append(req)
+            updateDormantPoll()
         } else {
             enqueueRequest(req)
         }
@@ -853,7 +893,7 @@ final class SessionStore: ObservableObject {
             }
         case .stoppedMidPlan(let done, let total):
             let note = L("停在 \(done)/\(total) 步，等你", "Paused at \(done)/\(total)")
-            let looking = SessionJumper.isAgentFrontmost(agent, session: s)
+            let looking = SessionJumper.isSessionInView(s)
             setWaiting(key, agent, reason: note, suppressBurst: looking)
             update(key) { $0.statusNote = note }
         }
@@ -875,7 +915,7 @@ final class SessionStore: ObservableObject {
             }
             // 用户正看着这个 AI 软件（它在最前台）时，问题就在眼前，不再弹卡片打扰；列表里这一行照样标成「等你决定」。
             if !alreadyNotified, let updated = sessions.first(where: { $0.key == key }),
-               !SessionJumper.isAgentFrontmost(agent, session: updated) {
+               !SessionJumper.isSessionInView(updated) {
                 enqueue(Burst(
                     kind: .waiting,
                     agent: agent,
@@ -1100,7 +1140,8 @@ final class SessionStore: ObservableObject {
             for x in AgentKind.allCases { startDemo(x) }
         case "grill":
             if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
-            update(key) { $0.waiting = true; $0.activity = .waiting }
+            // 演示卡片挂在演示会话上：会话 35 秒没动静会被收掉、卡片跟着没了，所以这里算一次动静
+            update(key) { $0.waiting = true; $0.activity = .waiting; $0.lastEventAt = Date() }
             let q1 = AskQuestionItem(
                 id: "demo-q1",
                 header: L("停靠位置", "Placement"),
@@ -1150,11 +1191,13 @@ final class SessionStore: ObservableObject {
                 options: q1.options,
                 questions: [q1, q2],
                 canReplyDirectly: false,
-                createdAt: Date()
+                createdAt: Date(),
+                canSkip: a == .claude
             )
         case "approval", "approval-risk", "approval-edit":
             if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
-            update(key) { $0.waiting = true; $0.activity = .waiting }
+            // 演示卡片挂在演示会话上：会话 35 秒没动静会被收掉、卡片跟着没了，所以这里算一次动静
+            update(key) { $0.waiting = true; $0.activity = .waiting; $0.lastEventAt = Date() }
             let demo = demoApproval(kind: kind, agent: a)
             // 有真实的请求在等：把它排回队首，演示完接着显示，不能被演示顶掉
             if let real = pendingRequest, real.canReplyDirectly { requestQueue.insert(real, at: 0) }

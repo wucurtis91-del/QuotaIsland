@@ -2453,6 +2453,11 @@ struct QuickReplyView: View {
     @State private var selections: [Int: [String]] = [:]
     @State private var customText = ""
     @State private var hoveredOptionId: String?
+    @ObservedObject private var hotkeys = ApprovalHotkeys.shared
+    @State private var panelIsKey = false
+    @State private var appearedAt: TimeInterval = 0
+    /// 翻到这道题的时刻：刚翻过来不到 0.3 秒的快捷键不算，免得连按两下把还没看的下一题也答掉。
+    @State private var stepAt: TimeInterval = 0
 
     private var questions: [AskQuestionItem] {
         if !request.questions.isEmpty { return request.questions }
@@ -2544,11 +2549,13 @@ struct QuickReplyView: View {
                     .padding(.horizontal, 2)
 
                 let picked = selections[currentIndex] ?? []
+                let defaultId = defaultOption(in: q)?.id
                 VStack(spacing: 0) {
                     ForEach(Array(q.options.prefix(4).enumerated()), id: \.element.id) { idx, opt in
                         if idx > 0 { PalHairline() }
-                        let hovered = hoveredOptionId == opt.id
+                        let hovered = hoveredOptionId == opt.id || opt.id == defaultId
                         let isSelected = picked.contains(opt.label)
+                        let key = ApprovalHotkeys.Action.options[idx]
                         Button(action: { handleOptionTap(opt, in: q) }) {
                             HStack(alignment: .center, spacing: 8) {
                                 if q.multiSelect {
@@ -2582,6 +2589,7 @@ struct QuickReplyView: View {
                                         .padding(.vertical, 2)
                                         .background(Capsule().fill(Color.white.opacity(0.10)))
                                 }
+                                shortcutLabel("⌥⌘\(idx + 1)", live: live(key))
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, (opt.detail?.isEmpty == false) ? 7.5 : 7)
@@ -2589,6 +2597,7 @@ struct QuickReplyView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: [.command, .option])
                         .onHover { over in hoveredOptionId = over ? opt.id : (hoveredOptionId == opt.id ? nil : hoveredOptionId) }
                     }
                 }
@@ -2619,24 +2628,152 @@ struct QuickReplyView: View {
                             )
                             .onSubmit { submitCustomOrNext(in: q) }
 
-                        let canSubmit = !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (q.multiSelect && !picked.isEmpty)
+                        let canSubmit = !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || (q.multiSelect && !picked.isEmpty) || defaultId != nil
                         let isLast = currentIndex >= questions.count - 1
-                        Button(action: { submitCustomOrNext(in: q) }) {
-                            Text(isLast ? L("发送", "Send") : L("下一题", "Next"))
-                                .font(Pal.label(11.5))
-                                .foregroundStyle(canSubmit ? Pal.ink : Pal.ink3)
-                                .padding(.horizontal, 12)
-                                .frame(height: 28)
-                                .contentShape(Capsule())
+                        Button(action: { submitOrDefault(in: q) }) {
+                            HStack(spacing: 5) {
+                                Text(isLast ? L("发送", "Send") : L("下一题", "Next"))
+                                    .font(Pal.label(11.5))
+                                shortcutLabel("⌥⌘↩", live: live(.allow))
+                            }
+                            .foregroundStyle(canSubmit ? Pal.ink : Pal.ink3)
+                            .padding(.horizontal, 12)
+                            .frame(height: 28)
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                         .modifier(PalControlGlass(shape: Capsule(), selected: canSubmit))
                         .disabled(!canSubmit)
+                        .keyboardShortcut(.return, modifiers: [.command, .option])
                     }
                 }
+
+                questionFooter
             }
         }
         .padding(Pal.panelPad)
+        .onAppear {
+            appearedAt = ProcessInfo.processInfo.systemUptime
+            stepAt = appearedAt
+            panelIsKey = NSApp.keyWindow is IslandPanel
+            // 批准卡片由 ApprovalCardBody 自己挂快捷键
+            if request.kind != .permission {
+                ApprovalHotkeys.shared.attach(id: request.id, allowEnabled: true, denyEnabled: request.canSkip,
+                                              options: activeQuestion?.options.count ?? 0)
+            }
+        }
+        .onDisappear {
+            if request.kind != .permission { ApprovalHotkeys.shared.detach(id: request.id) }
+        }
+        .onChange(of: currentIndex) { _, _ in
+            stepAt = ProcessInfo.processInfo.systemUptime
+            ApprovalHotkeys.shared.setOptions(activeQuestion?.options.count ?? 0, for: request.id)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ApprovalHotkeys.fired)) { n in
+            guard request.kind != .permission,
+                  let id = n.userInfo?["id"] as? String, id == request.id,
+                  let raw = n.userInfo?["action"] as? UInt32, let action = ApprovalHotkeys.Action(rawValue: raw) else { return }
+            handleHotkey(action)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
+            if n.object is IslandPanel { panelIsKey = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { n in
+            if n.object is IslandPanel { panelIsKey = false }
+        }
+    }
+
+    // MARK: 快捷键
+
+    /// 什么都没选、没打字时 ⌥⌘↩ / 「发送」用哪一项：单选题的第一项（和 Claude 自己提问框里默认停在第一项一样），行上先亮着。
+    /// 多选题不替你选。
+    private func defaultOption(in q: AskQuestionItem) -> QuickReplyOption? {
+        guard !q.multiSelect, (selections[currentIndex] ?? []).isEmpty,
+              customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return q.options.first
+    }
+
+    /// 「发送 / 下一题」和 ⌥⌘↩：打了字或勾了选项就交；什么都没有时单选题用默认那一项，多选题什么也不做（按钮这时是灰的）。
+    private func submitOrDefault(in q: AskQuestionItem) {
+        if let d = defaultOption(in: q) {
+            handleOptionTap(d, in: q)
+            return
+        }
+        let typed = !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let picked = !(selections[currentIndex] ?? []).isEmpty
+        guard typed || (q.multiSelect && picked) else { return }
+        submitCustomOrNext(in: q)
+    }
+
+    /// 全局快捷键按下。和批准卡片一样，卡片刚出来的按键不算：选项和提交要满 0.8 秒（排队换上来、你还没看过的要满 2 秒），
+    /// 跳过要满 0.4 秒；翻到下一题后不到 0.3 秒的也不算。按住不放的连发在 ApprovalHotkeys 里已经滤掉了。
+    private func handleHotkey(_ action: ApprovalHotkeys.Action) {
+        guard let q = activeQuestion else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let ready = now - appearedAt >= (store.arrivedUnseen(request.id) ? 2.0 : 0.8) && now - stepAt >= 0.3
+        if let i = action.optionIndex {
+            guard ready, i < min(q.options.count, 4) else { return }
+            handleOptionTap(q.options[i], in: q)
+        } else if action == .allow {
+            guard ready else { return }
+            submitOrDefault(in: q)
+        } else if action == .deny {
+            guard request.canSkip, now - appearedAt >= 0.4 else { return }
+            store.skipQuestion(id: request.id)
+        }
+    }
+
+    /// 现在按这个键能不能到这张卡：全局快捷键在接，或者面板正拿着键盘（鼠标在卡片上）。
+    private func live(_ a: ApprovalHotkeys.Action) -> Bool { panelIsKey || hotkeys.live.contains(a) }
+
+    /// 按钮、选项上标的快捷键：按得到就亮一些，按不到（前台是 VS Code、Xcode 这类自己用这些键的应用）就暗一些。
+    private func shortcutLabel(_ text: String, live: Bool) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .regular))
+            .foregroundStyle(Pal.ink2)
+            .opacity(live ? 0.85 : 0.40)
+            .animation(.easeOut(duration: 0.15), value: live)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    /// 页脚：能跳过的问题放「跳过 ⌥⌘−」；有快捷键按不到时提示把鼠标移过来；后面还有排队的卡片时说一声。
+    @ViewBuilder
+    private var questionFooter: some View {
+        let optionCount = min(activeQuestion?.options.count ?? 0, 4)
+        let missing = !live(.allow) || (request.canSkip && !live(.deny)) || (optionCount > 0 && !live(.option1))
+        if request.canSkip || missing || store.queuedRequestCount > 0 {
+            HStack(spacing: 8) {
+                if request.canSkip {
+                    Button(action: { store.skipQuestion(id: request.id) }) {
+                        HStack(spacing: 5) {
+                            Text(L("跳过", "Skip"))
+                            Text("⌥⌘−").opacity(live(.deny) ? 0.85 : 0.40)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(KeyboardShortcut("-", modifiers: [.command, .option]))
+                    .help(L("不选，让它自己判断着继续", "Don't choose; let it decide and continue"))
+                }
+                Spacer(minLength: 4)
+                if missing {
+                    Text(L("鼠标移到卡片上就能用快捷键", "Hover the card to use shortcuts"))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                if store.queuedRequestCount > 0 {
+                    Text(L("还有 \(store.queuedRequestCount) 个在等", "\(store.queuedRequestCount) more waiting"))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .font(Pal.micro())
+            .foregroundStyle(Pal.ink2)
+            .padding(.horizontal, 6)
+        }
     }
 
     private func handleOptionTap(_ opt: QuickReplyOption, in q: AskQuestionItem) {

@@ -246,6 +246,73 @@ enum SessionJumper {
         }
     }
 
+    /// 你是不是正看着这个会话（决定岛上要不要弹卡片）。
+    /// Claude 桌面版的会话：Claude 在最前面，并且它窗口里（主窗口或分屏）显示的正是这个会话；
+    /// 在 Claude 里看着别的会话时不算，这个会话的问题、批准照样弹到岛上。读不到 Claude 的配置时退回只看 Claude 在不在最前面。
+    /// 其他会话（终端里的 Claude、Codex、Antigravity）按那家软件在不在最前面算。
+    static func isSessionInView(_ s: PalSession) -> Bool {
+        guard isAgentFrontmost(s.agent, session: s) else { return false }
+        guard s.agent == .claude,
+              NSWorkspace.shared.frontmostApplication?.bundleIdentifier == claudeBundle,
+              let id = claudeLocalId(s) else { return true }
+        guard let shown = claudeVisibleSessionIds() else { return true }
+        return shown.contains(id)
+    }
+
+    /// Claude 配置里记着的、窗口里正显示的会话：主窗口的 lastPrimaryCodeSession，加上分屏（extraPanesByMode）里出现的会话。
+    /// 拿不到主窗口那一项时返回 nil（交给调用方退回旧判断）。
+    static func claudeVisibleSessionIds(fromConfig data: Data) -> Set<String>? {
+        func object(_ x: Any?) -> [String: Any]? {
+            if let d = x as? [String: Any] { return d }
+            if let s = x as? String, let d = s.data(using: .utf8),
+               let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] { return o }
+            return nil
+        }
+        guard let root = object(try? JSONSerialization.jsonObject(with: data)),
+              let prefs = object(root["preferences"]),
+              let epitaxy = object(prefs["epitaxyPrefs"]),
+              let pane = object(epitaxy["desktop-frame.paneStore.v1"]),
+              let state = object(pane["state"]),
+              let primary = object(state["lastPrimaryCodeSession"]),
+              let id = primary["id"] as? String, isClaudeLocalId(id) else { return nil }
+        var ids: Set<String> = [id]
+        // 分屏的结构没有文档，不按字段解析：把它整个转成文字，找里面的 local_ id。
+        if let extra = state["extraPanesByMode"] {
+            var text = extra as? String
+            if text == nil, JSONSerialization.isValidJSONObject(extra),
+               let d = try? JSONSerialization.data(withJSONObject: extra) {
+                text = String(data: d, encoding: .utf8)
+            }
+            if let text, let re = try? NSRegularExpression(pattern: "local_[A-Za-z0-9-]{1,64}") {
+                for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                    if let r = Range(m.range, in: text) { ids.insert(String(text[r])) }
+                }
+            }
+        }
+        return ids
+    }
+
+    /// 读配置有缓存：文件没变（修改时间、大小都一样）就用上次的结果。岛上收着请求时每半秒问一次。
+    private static let visibleLock = NSLock()
+    private static var visibleCache: (stamp: FileStamp, ids: Set<String>?)?
+
+    private static func claudeVisibleSessionIds() -> Set<String>? {
+        guard let stamp = fileStamp(claudeConfigPath) else { return nil }
+        visibleLock.lock()
+        if let c = visibleCache, c.stamp == stamp { visibleLock.unlock(); return c.ids }
+        visibleLock.unlock()
+        // Claude 正写到一半时读不出来：先用上次读到的，不记缓存，下一次再读
+        guard let data = FileManager.default.contents(atPath: claudeConfigPath),
+              let ids = claudeVisibleSessionIds(fromConfig: data) else {
+            visibleLock.lock(); defer { visibleLock.unlock() }
+            return visibleCache?.ids
+        }
+        visibleLock.lock()
+        visibleCache = (stamp, ids)
+        visibleLock.unlock()
+        return ids
+    }
+
     // MARK: - Claude 桌面版
 
     private static let claudeSessionsRoot = FileManager.default.homeDirectoryForCurrentUser

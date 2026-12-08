@@ -152,6 +152,10 @@ DispatchQueue.global().async {
     // 放行 → 不打印，交回它自己的提问框
     t = roundTrip(claudeArgs, askPR, reply: ["action": "passthrough"])
     check(t.out.isEmpty, "Claude 提问放行 → 不打印")
+    // 跳过 → deny + 说明（和 Claude 提问框里的「跳过」一样，让它自己判断着继续）
+    t = roundTrip(claudeArgs, askPR, reply: ["action": "skip"])
+    check(decision(t.out)?["behavior"] as? String == "deny" && (decision(t.out)?["message"] as? String ?? "").contains("跳过"),
+          "Claude 提问跳过 → deny + 说明")
 
     // Codex：只能 behavior + message
     let codexPR: [String: Any] = ["session_id": "rt-codex", "hook_event_name": "PermissionRequest", "tool_name": "shell",

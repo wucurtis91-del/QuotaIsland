@@ -252,7 +252,8 @@ struct ApprovalCardBody: View {
         case .deny:
             guard age >= 0.4 else { return }
             let t = denyNote.trimmingCharacters(in: .whitespacesAndNewlines)
-            store.submitApproval(.deny(t.isEmpty ? nil : t), for: request.id)
+            store.submitApproval(.deny(t.isEmpty ? nil : t), for: request.id)        default:
+            break   // ⌥⌘1~4 只给提问卡片用
         }
     }
 

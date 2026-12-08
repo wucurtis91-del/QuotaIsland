@@ -366,6 +366,14 @@ if isInteractive {
         exit(0)
     }
 
+    // 岛上点了「跳过」：回一个拒绝，说明是你不想选，让它自己判断着继续（和 Claude 提问框里的「跳过」一样）。
+    if agent == "claude", event == "PermissionRequest", toolLower == "askuserquestion", action == "skip" {
+        emit(["hookSpecificOutput": ["hookEventName": "PermissionRequest",
+                                     "decision": ["behavior": "deny",
+                                                  "message": "用户在 QuotaIsland 灵动岛跳过了这个问题，没有选任何一项。请按你自己的判断继续，真要用户决定时再问。"]]])
+        exit(0)
+    }
+
     // Claude 的 AskUserQuestion 走 PermissionRequest 时，在岛上答了：按官方格式带回答案（allow + updatedInput，
     // 原样带上 questions，answers 用题目原文做键、选项原文做值，多选给数组）。岛上看到的题目和选项是截短过的，这里对回原文。
     if agent == "claude", event == "PermissionRequest", toolLower == "askuserquestion", action == "answer", let resp,
