@@ -628,22 +628,23 @@ final class TokenAnalyticsStore: ObservableObject {
         return buckets
     }
 
-    /// 返回 nil 表示这次没读成（压缩存档解不开），不记缓存。
+    /// 返回 nil 表示这次没读成，不记缓存、下一轮再读。压缩存档解不开（坏文件）算读成了、记成空的，文件变了才重读。
     private func parseCodexSessionFile(_ path: String) -> [String: [String: DayModelUsage]]? {
         var acc = CodexAccumulator()
         if path.hasSuffix(".zst") {
-            guard let bytes = Self.decompressZstdFile(path) else { return nil }
-            bytes.withUnsafeBufferPointer { buf in
-                guard let base = buf.baseAddress else { return }
-                base.withMemoryRebound(to: CChar.self, capacity: buf.count) { p in
-                    var start = 0
-                    while start < buf.count {
-                        let rest = buf.count - start
-                        let nl = memchr(p + start, 10, rest)
-                        let len = nl.map { UnsafeRawPointer(p + start).distance(to: UnsafeRawPointer($0)) + 1 } ?? rest
-                        consumeCodexLine(p + start, len, &acc)
-                        start += len
-                    }
+            // 存档不会再变，解压一次（1 亿字节约 0.1 秒）记进缓存就不再读了
+            guard let compressed = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { return nil }
+            guard let data = try? ZstdDecoder.decompress(compressed) else { return [:] }
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress, raw.count > 0 else { return }
+                let p = base.assumingMemoryBound(to: CChar.self)
+                var start = 0
+                while start < raw.count {
+                    let rest = raw.count - start
+                    let len = memchr(p + start, 10, rest)
+                        .map { UnsafeRawPointer(p + start).distance(to: UnsafeRawPointer($0)) + 1 } ?? rest
+                    consumeCodexLine(p + start, len, &acc)
+                    start += len
                 }
             }
             return acc.buckets
@@ -724,10 +725,6 @@ final class TokenAnalyticsStore: ObservableObject {
         acc.buckets[day, default: [:]][acc.model] = u
     }
 
-    /// 压缩存档（.jsonl.zst）解压后的全部字节；解不开返回 nil。
-    private static func decompressZstdFile(_ path: String) -> [UInt8]? {
-        return nil
-    }
 
     // MARK: - 极速字节匹配辅助函数
 
