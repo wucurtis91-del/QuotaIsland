@@ -1,0 +1,15 @@
+# SwiftPM / Xcode
+.build/
+.swiftpm/
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+
+# 打包产物（scripts/build.sh 生成）
+build/
+
+# 开发过程中的交接资料、截图和参考图（不对外）
+docs/handoff/
+
+# macOS
+.DS_Store

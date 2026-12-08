@@ -1,0 +1,192 @@
+import AppKit
+import QuartzCore
+
+// 往舞台的根图层里画东西：一只角色（一个很小的 CALayer）加几样一次性的小特效（扬尘、爱心、星星、夹一下）。
+// 角色每帧只改这一个小图层的位置 / 大小 / 贴图；特效用显式 CAAnimation 交给渲染服务器自己跑，进程里不用每帧管。
+
+final class PalActor {
+    let layer = CALayer()
+    private var shownLook: PalLook?
+    private var shownSprite: BakedStageSprite?
+    private(set) var rect = CGRect.null
+
+    init() {
+        layer.magnificationFilter = .nearest       // 最近邻放大：点阵永远是硬边
+        layer.minificationFilter = .nearest
+        layer.contentsGravity = .resize
+        layer.allowsEdgeAntialiasing = false
+        layer.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "transform": NSNull(),
+                         "opacity": NSNull(), "anchorPoint": NSNull(), "hidden": NSNull()]
+        layer.anchorPoint = .zero
+    }
+
+    /// 把一帧摆上去。不旋转时，图层的四条边都落在整数设备像素上。
+    func apply(_ f: PalFrame, space: StageSpace) {
+        if f.look != shownLook || shownSprite == nil {
+            let baked = StageSpriteCache.sprite(for: f.look)
+            shownSprite = baked
+            shownLook = f.look
+            layer.contents = baked?.image
+        }
+        let bodyR = f.bodyRect(scale: space.scale)
+        rect = bodyR
+        let lr: CGRect
+        if let sp = shownSprite {
+            lr = f.layerRect(sprite: sp, scale: space.scale)
+        } else {
+            lr = bodyR
+        }
+        let H = space.size.height
+        if layer.bounds.size != lr.size { layer.bounds = CGRect(origin: .zero, size: lr.size) }
+        if f.rotation == 0 {
+            if layer.anchorPoint != .zero { layer.anchorPoint = .zero }
+            layer.position = CGPoint(x: lr.minX, y: H - lr.maxY)
+            if !CATransform3DIsIdentity(layer.transform) { layer.transform = CATransform3DIdentity }
+        } else {
+            let pivotX = bodyR.midX
+            let pivotY = f.pivotTop ? bodyR.minY : bodyR.midY
+            let ax = lr.width > 0 ? (pivotX - lr.minX) / lr.width : 0.5
+            let ay = lr.height > 0 ? (lr.maxY - pivotY) / lr.height : (f.pivotTop ? 1.0 : 0.5)
+            layer.anchorPoint = CGPoint(x: ax, y: ay)
+            layer.position = CGPoint(x: pivotX, y: H - pivotY)
+            layer.transform = CATransform3DMakeRotation(f.rotation, 0, 0, 1)
+        }
+        let o = Float(max(0, min(1, f.opacity)))
+        if layer.opacity != o { layer.opacity = o }
+    }
+}
+
+enum FXKind: Equatable { case dust, heart, sparkle, bang, pinch }
+
+final class StageFX {
+    private let root: CALayer
+    private let space: StageSpace
+    private var live: Set<CALayer> = []
+    private var stars: CALayer?
+    private(set) var emitted = 0
+
+    init(root: CALayer, space: StageSpace) {
+        self.root = root
+        self.space = space
+    }
+
+    private func sprite(_ img: CGImage?, cell: CGFloat) -> CALayer {
+        let l = CALayer()
+        l.contents = img
+        l.magnificationFilter = .nearest
+        l.minificationFilter = .nearest
+        let c = space.snapCell(cell)
+        l.bounds = CGRect(x: 0, y: 0, width: CGFloat(img?.width ?? 1) * c, height: CGFloat(img?.height ?? 1) * c)
+        return l
+    }
+
+    private func square(_ hex: UInt32, size: CGFloat, alpha: CGFloat = 1) -> CALayer {
+        let l = CALayer()
+        l.backgroundColor = CGColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                                    blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+        let s = space.snapCell(size)
+        l.bounds = CGRect(x: 0, y: 0, width: s, height: s)
+        return l
+    }
+
+    /// 从 from 飘到 to 并淡出，然后自己移除。from / to 是舞台坐标。
+    private func fly(_ l: CALayer, from: CGPoint, to: CGPoint, duration: Double, fadeFrom: Float = 1, delay: Double = 0,
+                     timing: CAMediaTimingFunctionName = .easeOut) {
+        let a = space.toLayer(space.snap(from)), b = space.toLayer(space.snap(to))
+        l.position = b
+        l.opacity = 0
+        root.addSublayer(l)
+        live.insert(l)
+        emitted += 1
+        let move = CABasicAnimation(keyPath: "position")
+        move.fromValue = NSValue(point: a)
+        move.toValue = NSValue(point: b)
+        move.timingFunction = CAMediaTimingFunction(name: timing)
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [fadeFrom, fadeFrom, 0]
+        fade.keyTimes = [0, 0.45, 1]
+        let g = CAAnimationGroup()
+        g.animations = [move, fade]
+        g.duration = duration
+        g.beginTime = CACurrentMediaTime() + delay
+        g.fillMode = .both
+        g.isRemovedOnCompletion = false
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self, weak l] in
+            guard let l else { return }
+            l.removeFromSuperlayer()
+            self?.live.remove(l)
+        }
+        l.add(g, forKey: "fly")
+        CATransaction.commit()
+    }
+
+    /// `at`：舞台坐标。扬尘给脚底，爱心 / 感叹号给头顶，夹一下给指针。
+    func emit(_ kind: FXKind, at p: CGPoint, cell: CGFloat = 3) {
+        switch kind {
+        case .dust:
+            let spots: [(CGFloat, CGFloat)] = [(-1, -0.25), (1, -0.25), (-0.55, -0.8), (0.55, -0.8)]
+            for (i, s) in spots.enumerated() {
+                let l = square(0xC9C7C0, size: cell * (i < 2 ? 1 : 0.67), alpha: 0.85)
+                let from = CGPoint(x: p.x + s.0 * cell * 3, y: p.y - cell * 0.5)
+                let to = CGPoint(x: p.x + s.0 * cell * 9, y: p.y + s.1 * cell * 5 - cell)
+                fly(l, from: from, to: to, duration: 0.34, fadeFrom: 0.85)
+            }
+        case .heart:
+            fly(sprite(PixelImage.heart, cell: cell * 0.67), from: CGPoint(x: p.x, y: p.y - 2),
+                to: CGPoint(x: p.x + 3, y: p.y - 26), duration: 0.85)
+        case .bang:
+            fly(sprite(PixelImage.bang, cell: cell * 0.67), from: CGPoint(x: p.x, y: p.y - 4),
+                to: CGPoint(x: p.x, y: p.y - 12), duration: 0.6)
+        case .sparkle:
+            for k in 0..<10 {
+                let an = CGFloat(k) / 10 * 2 * .pi
+                let colors: [UInt32] = [0xFAC775, 0x7FE3CF, 0xFFFFFF, 0xED93B1]
+                let l = square(colors[k % colors.count], size: cell * 0.67)
+                fly(l, from: p, to: CGPoint(x: p.x + cos(an) * 46, y: p.y + sin(an) * 34), duration: 0.6)
+            }
+        case .pinch:
+            let open = sprite(PixelImage.pinchOpen, cell: cell * 0.67)
+            fly(open, from: p, to: p, duration: 0.12)
+            let shut = sprite(PixelImage.pinchShut, cell: cell * 0.67)
+            fly(shut, from: p, to: CGPoint(x: p.x, y: p.y - 2), duration: 0.42, delay: 0.1)
+        }
+    }
+
+    /// 晕的时候头顶转的三颗星。`above` 是角色的身体矩形（舞台坐标）；每帧调用来跟住角色，off 时传 nil。
+    func setStars(above rect: CGRect?) {
+        guard let rect else {
+            stars?.removeFromSuperlayer()
+            stars = nil
+            return
+        }
+        if stars == nil {
+            let c = CALayer()
+            c.actions = ["position": NSNull()]
+            let path = CGMutablePath()
+            path.addEllipse(in: CGRect(x: -18, y: -4, width: 36, height: 8))
+            for k in 0..<3 {
+                let s = sprite(PixelImage.star, cell: 2)
+                let a = CAKeyframeAnimation(keyPath: "position")
+                a.path = path
+                a.duration = 0.9
+                a.repeatCount = .infinity
+                a.calculationMode = .paced
+                a.timeOffset = 0.3 * Double(k)
+                s.add(a, forKey: "orbit")
+                c.addSublayer(s)
+            }
+            root.addSublayer(c)
+            stars = c
+        }
+        stars?.position = space.toLayer(space.snap(CGPoint(x: rect.midX, y: rect.minY - 5)))
+    }
+
+    func removeAll() {
+        for l in live { l.removeAllAnimations(); l.removeFromSuperlayer() }
+        live.removeAll()
+        setStars(above: nil)
+    }
+
+    var liveCount: Int { live.count + (stars == nil ? 0 : 1) }
+}

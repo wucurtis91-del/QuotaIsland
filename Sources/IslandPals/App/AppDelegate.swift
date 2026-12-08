@@ -1,0 +1,124 @@
+import AppKit
+import PalsCore
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let store = SessionStore()
+    let model = IslandModel()
+    let server = EventServer()
+    let watcher = ClaudeDesktopWatcher()
+    var island: IslandWindowController?
+    var menu: StatusMenuController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // 已经有一份在跑：唤醒已运行实例打开主窗口，再退出新进程（像正常桌面软件一样点开图标就能看到界面）。
+        if let id = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: id).count > 1 {
+            let tok = PalsWire.readToken()
+            if !tok.isEmpty {
+                PalsWire.send(["v": 1, "token": tok, "event": "OpenMainWindow"])
+            }
+            NSApp.terminate(nil)
+            return
+        }
+
+        // 设置应用图标（供主窗口、Dock 临时展示与关于面板使用）
+        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let img = NSImage(contentsOf: iconURL) {
+            NSApp.applicationIconImage = img
+        }
+
+        store.titleLookup = { [weak self] agent, sid in
+            agent == .claude ? self?.watcher.title(forCLISession: sid) : nil
+        }
+        SessionJumper.claudeLocalIdLookup = { [weak self] cli in
+            self?.watcher.localId(forCLISession: cli)
+        }
+        store.onSendReply = { [weak self] reqId, payload in
+            self?.server.sendReply(requestId: reqId, payload: payload)
+        }
+        watcher.onArchived = { [weak self] title, cli in self?.store.archived(title: title, cliSession: cli) }
+        watcher.start()
+
+        server.onEvent = { [weak self] e in
+            if (e["event"] as? String) == "OpenMainWindow" {
+                self?.openMainWindow()
+                return
+            }
+            self?.store.handle(e)
+        }
+        if !server.start() { NSLog("IslandPals: 没能打开事件通道") }
+
+        MascotPacks.preload()
+        let island = IslandWindowController(store: store, model: model)
+        island.show()
+        self.island = island
+        let menu = StatusMenuController(store: store, model: model)
+        menu.onToggleSystemFirst = { [weak island] in island?.toggleSystemFirst() }
+        menu.onDemoOuting = { [weak island] tier in island?.demoOuting(tier: tier) }
+        store.onDemoOuting = { [weak island] full in island?.demoOuting(tier: full ? .fullScreen : .perimeter) }
+        menu.systemTrusted = { [weak island] in
+            island?.system.recheckPermission()
+            return island?.system.trusted ?? false
+        }
+        self.menu = menu
+
+        MonitorModule.start()
+        TokenAnalyticsStore.shared.start()
+        WidgetSync.shared.start(store: store)
+
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.model.refresh()
+            self?.island?.reposition()
+        }
+
+        if !ProcessInfo.processInfo.arguments.contains("--quiet") {
+            store.hello()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        island?.noteUserActivation()
+        openMainWindow()
+        return true
+    }
+
+    func openMainWindow() {
+        island?.noteUserActivation()
+        SettingsWindowController.shared.show(store: store, model: model, systemTrusted: trustedCheck)
+    }
+
+    private var trustedCheck: () -> Bool {
+        { [weak self] in
+            self?.island?.system.recheckPermission()
+            return self?.island?.system.trusted ?? false
+        }
+    }
+
+    /// 链接入口（桌面小组件点一下跳进来）：
+    /// islandpals://usage 打开用量页（全部）；islandpals://usage/<claude|codex|antigravity> 打开用量页并选中这一家；
+    /// islandpals://settings/<usage|look|interact|agents> 打开对应分区；islandpals://open 只把 App 叫起来，不开窗口。
+    func application(_ application: NSApplication, open urls: [URL]) {
+        island?.noteUserActivation()
+        for url in urls where url.scheme?.lowercased() == "islandpals" { handleLink(url) }
+    }
+
+    private func handleLink(_ url: URL) {
+        let parts = url.pathComponents.filter { $0 != "/" }.map { $0.lowercased() }
+        switch (url.host ?? "").lowercased() {
+        case "usage":
+            SettingsWindowController.shared.show(store: store, model: model, systemTrusted: trustedCheck,
+                                                 tab: .usage, agent: parts.first.flatMap(AgentKind.init(rawValue:)))
+        case "settings":
+            SettingsWindowController.shared.show(store: store, model: model, systemTrusted: trustedCheck,
+                                                 tab: parts.first.flatMap(SettingsTab.init(rawValue:)) ?? .usage)
+        default:
+            break
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        WidgetSync.shared.recordAppExit()
+        server.stop()
+    }
+}

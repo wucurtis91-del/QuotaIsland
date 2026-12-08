@@ -1,0 +1,897 @@
+import AppKit
+import Combine
+
+/// 全 App 唯一的会话状态。钩子事件、桌面版归档、跨桌面快捷回复和演示都从这里进。
+/// 监控模块只读它，不另挂钩子。
+final class SessionStore: ObservableObject {
+    @Published private(set) var sessions: [PalSession] = []
+    /// 做完的会话保留在任务页底部的「已完成」卡片，不影响 sessions 的语义。
+    @Published private(set) var finished: [FinishedCard] = []
+    @Published private(set) var burst: Burst?
+    @Published private(set) var pops: [Pop] = []
+    /// 当前需要用户在小窗里回复的 Grill / 选择 / 权限确认请求。
+    @Published private(set) var pendingRequest: PendingRequest?
+    /// 点击跳转只激活了软件或失败时的轻量提示（约 3 秒后自动收起）。
+    @Published private(set) var jumpNotice: JumpNotice?
+
+    private var requestQueue: [PendingRequest] = []
+    private var queue: [Burst] = []
+    private var tickTimer: Timer?
+    private var demoTimers: [Timer] = []
+    private var jumpNoticeWork: DispatchWorkItem?
+    private var jumpSeq = 0
+    let settings = Settings.shared
+    var titleLookup: ((AgentKind, String) -> String?)?
+    /// 回写给 EventServer（requestId, responsePayload）。
+    var onSendReply: ((String, [String: Any]) -> Void)?
+    /// 任务完成庆祝回调（供出走导演触发周边庆祝出走）。
+    var onTaskCelebrated: ((AgentKind) -> Void)?
+    /// 演示用「立刻出岛」：命令行 `islandpals-hook demo outing-perimeter|outing-fullscreen` 也走这里（true = 满屏）。
+    var onDemoOuting: ((Bool) -> Void)?
+
+    let staleAfter: TimeInterval = 3 * 60
+    let demoStaleAfter: TimeInterval = 35
+    let waitingStaleAfter: TimeInterval = 30 * 60
+    let playAfter: TimeInterval = 12
+    let finishedMaxCount = 8
+    let finishedStaleAfter: TimeInterval = 6 * 3600
+
+    init() {
+        tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    var visibleSessions: [PalSession] {
+        sessions.filter { settings.isEnabled($0.agent) }
+    }
+
+    var visibleFinished: [FinishedCard] {
+        finished.filter { settings.isEnabled($0.session.agent) }
+    }
+
+    // MARK: - 交互动作（大图标跳转 + 跨桌面快捷回复）
+
+    func jump(to session: PalSession) {
+        performJump(session)
+    }
+
+    /// 点击完成/提醒动画卡片，一键跳回对应原会话并立刻收起动画。
+    func jumpToBurst(_ b: Burst) {
+        let target = b.sourceSession ?? PalSession(
+            key: "\(b.agent.rawValue):burst",
+            agent: b.agent,
+            sessionId: "default",
+            title: b.title,
+            startedAt: b.start,
+            enteredAt: b.start,
+            lastEventAt: Date(),
+            activity: .thinking,
+            activityAt: Date(),
+            isPlaceholder: true
+        )
+        burst = nil
+        performJump(target)
+    }
+
+    /// 仅从灵动岛移除单张卡片（不影响原会话）。
+    func archiveCard(_ key: String) {
+        remove(key)
+    }
+
+    func removeFinished(_ key: String) {
+        finished.removeAll { $0.id == key }
+    }
+
+    func clearFinished() {
+        guard !finished.isEmpty else { return }
+        finished.removeAll()
+    }
+
+    /// 点击「已完成」卡片跳回原会话；精确切入后移除该卡，只切到软件或失败时保留。
+    func jump(toFinished card: FinishedCard) {
+        performJump(card.session) { [weak self] outcome in
+            if case .exact = outcome {
+                self?.removeFinished(card.id)
+            }
+        }
+    }
+
+    func jumpToPendingRequest() {
+        guard let req = pendingRequest else { return }
+        // 会话已被移出列表时，用发请求时存下的快照跳
+        let targetSession = sessions.first(where: { $0.key == req.sessionKey }) ?? req.session
+        dismissPendingRequest(passthrough: true)
+        if let s = targetSession {
+            performJump(s)
+        } else {
+            let fallback = PalSession(key: req.sessionKey, agent: req.agent, sessionId: "default",
+                                      title: req.title, startedAt: Date(), enteredAt: Date(),
+                                      lastEventAt: Date(), activity: .waiting, activityAt: Date(),
+                                      isPlaceholder: true)
+            performJump(fallback)
+        }
+    }
+
+    private func performJump(_ session: PalSession, onOutcome: ((SessionJumper.Outcome) -> Void)? = nil) {
+        jumpSeq += 1
+        let seq = jumpSeq
+        clearJumpNotice()
+        SessionJumper.jump(to: session) { [weak self] outcome in
+            guard let self, seq == self.jumpSeq else { return }
+            self.handleJumpOutcome(outcome, for: session)
+            onOutcome?(outcome)
+        }
+    }
+
+    private func handleJumpOutcome(_ outcome: SessionJumper.Outcome, for session: PalSession) {
+        switch outcome {
+        case .exact:
+            clearJumpNotice()
+        case .appBroughtForward:
+            // 本来就没有可定位的会话（演示/占位卡片），叫到前台就是预期结果，不提示
+            clearJumpNotice()
+        case .appOnly(let appName):
+            let target = appName.isEmpty ? session.agent.displayName : appName
+            showJumpNotice(JumpNotice(
+                agent: session.agent,
+                isFailure: false,
+                text: L("只切到了 \(target)，未定位到该会话", "Opened \(target) only · session not located")
+            ))
+        case .failed(let appName):
+            let target = appName.isEmpty ? session.agent.displayName : appName
+            showJumpNotice(JumpNotice(
+                agent: session.agent,
+                isFailure: true,
+                text: L("未能打开 \(target)", "Couldn't open \(target)")
+            ))
+        }
+    }
+
+    private func showJumpNotice(_ notice: JumpNotice) {
+        jumpNoticeWork?.cancel()
+        jumpNotice = notice
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.jumpNotice?.id == notice.id else { return }
+            self.jumpNotice = nil
+            self.jumpNoticeWork = nil
+        }
+        jumpNoticeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
+    }
+
+    private func clearJumpNotice() {
+        jumpNoticeWork?.cancel()
+        jumpNoticeWork = nil
+        if jumpNotice != nil { jumpNotice = nil }
+    }
+
+    func submitQuickReply(answer: String, allow: Bool = true, answersMap: [String: Any]? = nil) {
+        guard let req = pendingRequest else { return }
+        if req.canReplyDirectly {
+            var payload: [String: Any]
+            switch req.kind {
+            case .permission:
+                payload = ["action": allow ? "allow" : "deny", "answer": answer]
+            case .question, .elicitation:
+                payload = ["action": "answer", "answer": answer]
+                if let answersMap, !answersMap.isEmpty { payload["answers"] = answersMap }
+            }
+            onSendReply?(req.id, payload)
+        }
+        update(req.sessionKey) {
+            $0.waiting = false
+            $0.activity = .thinking
+            $0.activityAt = Date()
+            $0.lastEventAt = Date()
+        }
+        let sentTitle = req.kind == .permission
+            ? (allow ? L("已允许", "Allowed") : L("已拒绝", "Denied"))
+            : L("已发送回复", "Reply Sent")
+        advancePendingRequest()
+        enqueue(Burst(kind: .done, agent: req.agent, title: sentTitle,
+                      subtitle: clip(answer.isEmpty ? req.title : answer, 24), duration: 2.2,
+                      sourceSession: sessions.first(where: { $0.key == req.sessionKey }) ?? req.session))
+    }
+
+    func dismissPendingRequest(passthrough: Bool = true) {
+        guard let req = pendingRequest else { return }
+        if passthrough && req.canReplyDirectly {
+            onSendReply?(req.id, ["action": "passthrough"])
+        }
+        advancePendingRequest()
+    }
+
+    private func advancePendingRequest() {
+        if requestQueue.isEmpty {
+            pendingRequest = nil
+        } else {
+            pendingRequest = requestQueue.removeFirst()
+        }
+    }
+
+    private func enqueueRequest(_ req: PendingRequest) {
+        guard settings.isEnabled(req.agent) else {
+            if req.canReplyDirectly { onSendReply?(req.id, ["action": "passthrough"]) }
+            return
+        }
+        if pendingRequest == nil {
+            pendingRequest = req
+        } else {
+            requestQueue.append(req)
+        }
+    }
+
+    // MARK: - 事件入口
+
+    func handle(_ e: [String: Any]) {
+        let event = (e["event"] as? String) ?? ""
+        if event == "Demo" {
+            demo(kind: e["kind"] as? String ?? "all", agent: AgentKind(loose: e["agent"] as? String ?? ""))
+            return
+        }
+        guard let agent = AgentKind(loose: e["agent"] as? String ?? "") else { return }
+        let sid = (e["session"] as? String) ?? "default"
+        let key = agent.rawValue + ":" + sid
+        defer { debugTrace(event: event, key: key, e: e) }
+        if !sid.hasPrefix("demo-"), MascotDirector.shared.consumeBirthdayIfDue() {
+            enqueueBirthdayBurst()
+        }
+        let tool = e["tool"] as? String
+        let kind = e["kind"] as? String
+        let expectReply = (e["expectReply"] as? Bool) == true
+        let reqId = e["requestId"] as? String
+
+        switch event {
+        case "UserPromptSubmit", "PreInvocation":
+            let existed = sessions.contains { $0.key == key }
+            ensure(key, agent, sid, e)
+            if event == "UserPromptSubmit" || !existed {
+                update(key) {
+                    $0.activity = .thinking
+                    $0.activityAt = Date()
+                    $0.waiting = false
+                    clearTurnAsk(&$0)
+                    $0.lastEventAt = Date()
+                }
+            } else {
+                update(key) {
+                    $0.lastEventAt = Date()
+                    if $0.waiting {
+                        $0.waiting = false
+                        clearTurnAsk(&$0)
+                        $0.activity = .thinking
+                        $0.activityAt = Date()
+                    }
+                }
+            }
+        case "PreToolUse", "BeforeTool":
+            // 子代理（Task、后台工作流）的工具调用和主线程共用同一个会话 ID。
+            // 它们只说明「后台还在跑」，不能把主线程的「等你 / 等你决定」冲掉。
+            if let sub = e["subagentId"] as? String, !sub.isEmpty {
+                _ = ensure(key, agent, sid, e)
+                update(key) {
+                    $0.lastEventAt = Date()
+                    if !$0.waiting {
+                        $0.activity = .subagent
+                        $0.activityAt = Date()
+                    }
+                }
+                if expectReply, let reqId { onSendReply?(reqId, ["action": "passthrough"]) }
+                break
+            }
+            let sess = ensure(key, agent, sid, e)
+            let isWrapUp = isTurnWrapUp(tool)
+            let incomingTurnAsk = (e["turnAsk"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let incomingTurnOpts = (e["turnAskOptions"] as? [String])?.filter { !$0.isEmpty } ?? []
+            let act = Activity.forTool(tool ?? "")
+            if isWrapUp {
+                update(key) {
+                    $0.activity = act
+                    $0.activityAt = Date()
+                    $0.lastEventAt = Date()
+                    if let ask = incomingTurnAsk {
+                        $0.turnAsk = ask
+                        $0.turnAskOptions = Array(incomingTurnOpts.prefix(3))
+                        if $0.turnAskNotified != ask { $0.turnAskNotified = nil }
+                    } else {
+                        clearTurnAsk(&$0)
+                    }
+                }
+                if expectReply, let reqId { onSendReply?(reqId, ["action": "passthrough"]) }
+            } else if act == .waiting {
+                update(key) { clearTurnAsk(&$0) }
+                let reason = (e["question"] as? String) ?? (tool == "AskUserQuestion" ? L("有个问题要你回答", "Needs your answer") : L("等你看一下计划", "Waiting for plan review"))
+                setWaiting(key, agent, reason: reason, suppressBurst: expectReply)
+                if expectReply, let reqId {
+                    maybePopupQuickReply(reqId: reqId, session: sess, kind: .question, event: e)
+                }
+            } else {
+                update(key) {
+                    $0.activity = act
+                    $0.activityAt = Date()
+                    $0.waiting = false
+                    if let ask = incomingTurnAsk {
+                        $0.turnAsk = ask
+                        $0.turnAskOptions = Array(incomingTurnOpts.prefix(3))
+                        if $0.turnAskNotified != ask { $0.turnAskNotified = nil }
+                    } else {
+                        clearTurnAsk(&$0)
+                    }
+                    $0.lastEventAt = Date()
+                }
+                if expectReply, let reqId { onSendReply?(reqId, ["action": "passthrough"]) }
+            }
+            if kind == "push" { enqueue(Burst(kind: .push, agent: agent, title: L("代码推上去了", "Pushed to remote"), subtitle: "「\(titleFor(key))」", duration: 2.8, sourceSession: sess)) }
+            if kind == "commit" { pop(key, .commit); if !sess.isDemo { MascotDirector.shared.noteCommit(agent) } }
+            if kind == "step" { pop(key, .step) }
+        case "PostToolUse", "PostInvocation", "AfterTool":
+            touch(key)
+        case "PermissionRequest", "Elicitation":
+            let sess = ensure(key, agent, sid, e)
+            let reqKind: PendingRequestKind = event == "Elicitation" ? .elicitation : .permission
+            let reason = (e["question"] as? String)
+                ?? (event == "Elicitation"
+                    ? L("有个问题要你回答", "Needs your input")
+                    : L("要你批准\(tool.map { "：" + $0 } ?? "一个操作")", "Approval needed\(tool.map { ": " + $0 } ?? "")"))
+            setWaiting(key, agent, reason: reason, suppressBurst: expectReply)
+            if expectReply, let reqId {
+                maybePopupQuickReply(reqId: reqId, session: sess, kind: reqKind, event: e)
+            }
+        case "Notification":
+            let nt = (e["ntype"] as? String ?? "").lowercased()
+            if nt.contains("permission") || nt.contains("elicitation") {
+                _ = ensure(key, agent, sid, e)
+                setWaiting(key, agent, reason: (e["message"] as? String) ?? L("要你批准一个操作", "Approval required"))
+            }
+        case "SubagentStart":
+            _ = ensure(key, agent, sid, e)
+            update(key) {
+                $0.subagents += 1
+                $0.lastEventAt = Date()
+                if !$0.waiting { $0.activity = .subagent; $0.activityAt = Date() }
+            }
+        case "SubagentStop":
+            update(key) { $0.subagents = max(0, $0.subagents - 1); $0.lastEventAt = Date() }
+        case "PreCompact":
+            let sess = ensure(key, agent, sid, e)
+            update(key) { $0.activity = .squish; $0.activityAt = Date(); $0.lastEventAt = Date() }
+            enqueue(Burst(kind: .compacting, agent: agent, title: L("\(agent.displayName) 在整理记忆", "\(agent.displayName) compacting"),
+                          subtitle: L("上下文快满了，压缩一下", "Condensing earlier context"), duration: 2.8,
+                          sourceSession: sess))
+        case "TaskCompleted":
+            pop(key, .step)
+        case "Stop":
+            finish(key, agent: agent, failed: false)
+        case "StopFailure":
+            finish(key, agent: agent, failed: true)
+        case "SessionEnd":
+            remove(key)
+            removeFinished(key)
+        default:
+            if expectReply, let reqId { onSendReply?(reqId, ["action": "passthrough"]) }
+        }
+    }
+
+    private func maybePopupQuickReply(reqId: String, session: PalSession, kind: PendingRequestKind, event e: [String: Any]) {
+        guard settings.autoQuickReply else {
+            onSendReply?(reqId, ["action": "passthrough"])
+            return
+        }
+        // 如果用户正在盯着这个 AI 软件本身（它在最前台），直接让原软件处理，不弹重弹窗打扰
+        if SessionJumper.isAgentFrontmost(session.agent, session: session) {
+            onSendReply?(reqId, ["action": "passthrough"])
+            return
+        }
+        let toolName = e["tool"] as? String
+        let prompt = (e["question"] as? String)
+            ?? (e["summary"] as? String)
+            ?? (e["message"] as? String)
+            ?? (kind == .permission ? "允许执行 \(toolName ?? "此操作") 吗？" : "需要你的回复才能继续")
+
+        var parsedQuestions: [AskQuestionItem] = []
+        if let rawQs = e["questions"] as? [[String: Any]] {
+            for (qi, q) in rawQs.prefix(4).enumerated() {
+                guard let qt = q["question"] as? String, !qt.isEmpty else { continue }
+                let hdr = (q["header"] as? String) ?? ""
+                let multi = (q["multiSelect"] as? Bool) ?? false
+                var qOpts: [QuickReplyOption] = []
+                if let rawOpts = q["options"] as? [[String: Any]] {
+                    for (oi, item) in rawOpts.prefix(4).enumerated() {
+                        let lbl = (item["label"] as? String) ?? ""
+                        guard !lbl.isEmpty else { continue }
+                        let desc = item["description"] as? String
+                        let rec = lbl.contains("推荐") || lbl.lowercased().contains("recommended") || oi == 0
+                        qOpts.append(QuickReplyOption(id: "\(qi)-\(oi)", label: lbl, detail: desc, recommended: rec))
+                    }
+                }
+                parsedQuestions.append(AskQuestionItem(id: "q-\(qi)", header: hdr, question: qt, options: qOpts, multiSelect: multi))
+            }
+        }
+
+        var options: [QuickReplyOption] = parsedQuestions.first?.options ?? []
+        if options.isEmpty, let rawOpts = e["options"] as? [[String: Any]] {
+            for (idx, item) in rawOpts.enumerated() {
+                let label = (item["label"] as? String) ?? ""
+                guard !label.isEmpty else { continue }
+                let detail = item["description"] as? String
+                let rec = label.contains("推荐") || label.lowercased().contains("recommended") || idx == 0
+                options.append(QuickReplyOption(id: "\(idx)", label: label, detail: detail, recommended: rec))
+            }
+        }
+        if kind == .permission && options.isEmpty {
+            options = [
+                QuickReplyOption(id: "allow", label: "允许本次", detail: nil, recommended: true),
+                QuickReplyOption(id: "deny", label: "拒绝", detail: nil, recommended: false),
+            ]
+        }
+
+        let req = PendingRequest(
+            id: reqId,
+            sessionKey: session.key,
+            agent: session.agent,
+            kind: kind,
+            title: L("\(session.agent.displayName) 等你确认", "\(session.agent.displayName) needs input"),
+            prompt: prompt,
+            toolName: toolName,
+            options: options,
+            questions: parsedQuestions,
+            canReplyDirectly: true,
+            createdAt: Date(),
+            session: session
+        )
+        enqueueRequest(req)
+    }
+
+    /// 桌面版里归档了一个会话。
+    func archived(title: String, cliSession: String?, isDemo: Bool = false) {
+        if let cli = cliSession {
+            let k = AgentKind.claude.rawValue + ":" + cli
+            remove(k)
+            removeFinished(k)
+        }
+        if !isDemo { MascotDirector.shared.noteArchive() }
+        enqueue(Burst(kind: .archived, agent: .claude, title: L("已归档", "Archived"), subtitle: L("「\(clip(title, 18))」收进抽屉了", "“\(clip(title, 18))” filed away"), duration: 3.4))
+    }
+
+    // MARK: - 会话
+
+    @discardableResult
+    private func ensure(_ key: String, _ agent: AgentKind, _ sid: String, _ e: [String: Any]) -> PalSession {
+        // 同一会话又开始干活时，从「已完成」里拿掉
+        if !finished.isEmpty { finished.removeAll { $0.id == key } }
+        func text(_ k: String) -> String? {
+            (e[k] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        func fill(_ s: inout PalSession) {
+            if let v = text("cwd") { s.cwd = v }
+            if let v = text("termProgram") { s.termProgram = v }
+            if let v = text("tty") { s.tty = v }
+            if let n = e["hostPid"] as? NSNumber, n.int32Value > 1 { s.hostPid = n.int32Value }
+            if let v = text("hostSession") { s.hostSessionId = v }
+            if let v = text("entrypoint") { s.entrypoint = v }
+            if let v = text("hostBundle") { s.hostBundleId = v }
+            if let v = text("itermSession") { s.itermSessionId = v }
+            if let v = text("rootSession") { s.rootSessionId = v }
+        }
+        if let idx = sessions.firstIndex(where: { $0.key == key }) {
+            fill(&sessions[idx])
+            return sessions[idx]
+        }
+        let isDemoSession = sid.hasPrefix("demo-")
+        if !isDemoSession {
+            // 一旦有真实 AI 会话进来，自动清掉所有残留的演示假任务
+            sessions.removeAll { $0.isDemo }
+        }
+        let now = Date()
+        var s = PalSession(key: key, agent: agent, sessionId: sid, title: initialTitle(agent, sid, e),
+                           startedAt: now, enteredAt: now, lastEventAt: now,
+                           activity: .thinking, activityAt: now, isDemo: isDemoSession)
+        fill(&s)
+        sessions.append(s)
+        return s
+    }
+
+    private func initialTitle(_ agent: AgentKind, _ sid: String, _ e: [String: Any]) -> String {
+        if let t = titleLookup?(agent, sid), !t.isEmpty { return t }
+        if settings.showSnippets, let s = e["snippet"] as? String, !s.isEmpty { return s }
+        if let cwd = e["cwd"] as? String, !cwd.isEmpty {
+            let last = (cwd as NSString).lastPathComponent
+            if !last.isEmpty, !last.hasPrefix("scratch-") { return last }
+        }
+        return L("\(agent.displayName) 会话", "\(agent.displayName) Session")
+    }
+
+    private func titleFor(_ key: String) -> String {
+        guard let s = sessions.first(where: { $0.key == key }) else { return "" }
+        if s.agent == .claude, let t = titleLookup?(.claude, s.sessionId), !t.isEmpty { return t }
+        return s.title
+    }
+
+    private func update(_ key: String, _ f: (inout PalSession) -> Void) {
+        guard let i = sessions.firstIndex(where: { $0.key == key }) else { return }
+        f(&sessions[i])
+    }
+
+    private func touch(_ key: String) { update(key) { $0.lastEventAt = Date() } }
+
+    private func setWaiting(_ key: String, _ agent: AgentKind, reason: String, suppressBurst: Bool = false) {
+        let was = sessions.first(where: { $0.key == key })?.waiting ?? false
+        update(key) { $0.waiting = true; $0.waitingReason = reason; $0.activity = .waiting; $0.activityAt = Date(); $0.lastEventAt = Date() }
+        if !was && !suppressBurst {
+            // 带上原会话，点卡片能跳回去（以前不带，只能把软件叫到前台）
+            enqueue(Burst(kind: .waiting, agent: agent, title: L("\(agent.displayName) 在等你", "\(agent.displayName) waiting"), subtitle: clip(reason, 22), duration: 2.8,
+                          sourceSession: sessions.first(where: { $0.key == key })))
+        }
+    }
+
+    /// 排查用：存在 hook-debug.on 时，把每个事件处理完后的会话状态记一行到 hook-debug.log。
+    private func debugTrace(event: String, key: String, e: [String: Any]) {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/IslandPals")
+        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("hook-debug.on").path) else { return }
+        let s = sessions.first(where: { $0.key == key })
+        var rec: [String: Any] = [
+            "app": 1, "t": Date().timeIntervalSince1970, "event": event, "key8": String(key.suffix(8)),
+            "sub": ((e["subagentId"] as? String)?.isEmpty == false),
+            "exists": s != nil, "waiting": s?.waiting ?? false,
+            "hasTurnAsk": !(s?.turnAsk ?? "").isEmpty, "activity": s.map { "\($0.activity)" } ?? "-",
+            "burst": burst?.title ?? "-", "queued": queue.count, "finishedCards": finished.count,
+        ]
+        if let t = e["tool"] as? String { rec["tool"] = t }
+        guard let d = try? JSONSerialization.data(withJSONObject: rec, options: [.sortedKeys]),
+              var line = String(data: d, encoding: .utf8) else { return }
+        line += "\n"
+        let url = dir.appendingPathComponent("hook-debug.log")
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close()
+        } else {
+            try? line.data(using: .utf8)!.write(to: url)
+        }
+    }
+
+    private func isTurnWrapUp(_ tool: String?) -> Bool {
+        guard let t = tool?.lowercased() else { return false }
+        return t.hasPrefix("mcp__ccd_turn__") && t.hasSuffix("wrap_up")
+    }
+
+    private func clearTurnAsk(_ s: inout PalSession) {
+        s.turnAsk = nil
+        s.turnAskOptions = []
+        s.turnAskNotified = nil
+    }
+
+    private func finish(_ key: String, agent: AgentKind, failed: Bool) {
+        guard let s = sessions.first(where: { $0.key == key }) else { return }
+        if !failed, let ask = s.turnAsk, !ask.isEmpty {
+            let alreadyNotified = (s.turnAskNotified == ask)
+            let now = Date()
+            update(key) {
+                $0.waiting = true
+                $0.waitingReason = ask
+                $0.activity = .waiting
+                $0.activityAt = now
+                $0.lastEventAt = now
+                $0.turnAskNotified = ask
+            }
+            // 用户正看着这个 AI 软件（它在最前台）时，问题就在眼前，不再弹卡片打扰；列表里这一行照样标成「等你决定」。
+            if !alreadyNotified, let updated = sessions.first(where: { $0.key == key }),
+               !SessionJumper.isAgentFrontmost(agent, session: updated) {
+                enqueue(Burst(
+                    kind: .waiting,
+                    agent: agent,
+                    title: L("\(agent.displayName) 等你决定", "\(agent.displayName) needs your call"),
+                    subtitle: ask,
+                    duration: 4.5,
+                    sourceSession: updated,
+                    optionsPreview: updated.turnAskOptions,
+                    jumpLabel: L("去回答", "Answer")
+                ))
+            }
+            return
+        }
+        let title = titleFor(key)
+        let elapsed = Date().timeIntervalSince(s.startedAt)
+        if settings.keepFinishedCards && !s.isDemo {
+            let card = FinishedCard(
+                session: s,
+                title: title,
+                finishedAt: Date(),
+                elapsed: elapsed,
+                failed: failed
+            )
+            finished.removeAll { $0.id == key }
+            finished.insert(card, at: 0)
+            if finished.count > finishedMaxCount {
+                finished = Array(finished.prefix(finishedMaxCount))
+            }
+        }
+        remove(key)
+        if failed {
+            MascotDirector.shared.noteError(agent)
+            enqueue(Burst(kind: .error, agent: agent, title: L("\(agent.displayName) 出错了", "\(agent.displayName) failed"), subtitle: L("「\(clip(title, 14))」停下来了", "“\(clip(title, 16))” stopped"), duration: 3.6, sourceSession: s))
+            return
+        }
+        guard elapsed >= settings.celebrateMinSeconds else { return }
+        enqueue(Burst(kind: .done, agent: agent, title: L("\(agent.displayName) 完成啦", "\(agent.displayName) finished"),
+                      subtitle: L("「\(clip(title, 12))」· 用时 \(durationText(elapsed))", "“\(clip(title, 14))” · \(durationText(elapsed))"), duration: 4.2, sourceSession: s))
+        if !s.isDemo {
+            MascotDirector.shared.noteFinish()
+            onTaskCelebrated?(agent)
+        }
+        if settings.sound { NSSound(named: "Glass")?.play() }
+    }
+
+    private func remove(_ key: String) {
+        sessions.removeAll { $0.key == key }
+        pops.removeAll { $0.sessionKey == key }
+        if pendingRequest?.sessionKey == key { dismissPendingRequest(passthrough: true) }
+        requestQueue.removeAll { $0.sessionKey == key }
+    }
+
+    private func pop(_ key: String, _ kind: PopKind) {
+        guard sessions.contains(where: { $0.key == key }) else { return }
+        pops.append(Pop(sessionKey: key, kind: kind))
+    }
+
+    // MARK: - 大动画排队
+
+    private func enqueue(_ b: Burst) {
+        guard b.isBirthday || settings.isEnabled(b.agent) else { return }
+        var adjusted = b
+        if !b.isBirthday {
+            adjusted.duration = MascotPacks.burstDuration(for: b.agent, kind: b.kind, base: b.duration)
+        }
+        if burst == nil { var nb = adjusted; nb.start = Date(); burst = nb; return }
+        if queue.count < 4 { queue.append(adjusted) }
+    }
+
+    private func tick() {
+        let now = Date()
+        if let b = burst, now.timeIntervalSince(b.start) > b.duration {
+            if queue.isEmpty { burst = nil } else { var nb = queue.removeFirst(); nb.start = now; burst = nb }
+        }
+        if !pops.isEmpty { pops.removeAll { now.timeIntervalSince($0.start) > 1.6 } }
+        let stale = sessions.filter {
+            let limit: TimeInterval = $0.isDemo ? demoStaleAfter : ($0.waiting ? waitingStaleAfter : staleAfter)
+            return now.timeIntervalSince($0.lastEventAt) > limit
+        }
+        for s in stale { remove(s.key) }
+        if !finished.isEmpty {
+            finished.removeAll { now.timeIntervalSince($0.finishedAt) > finishedStaleAfter }
+        }
+    }
+
+    func currentActivity(_ s: PalSession, now: Date, index: Int) -> Activity {
+        if s.waiting { return .waiting }
+        if s.subagents > 0 && now.timeIntervalSince(s.activityAt) > 4 { return .subagent }
+        if now.timeIntervalSince(s.activityAt) < playAfter { return s.activity }
+        let slot = Int(now.timeIntervalSince(s.activityAt) / 5) + index * 2 + abs(s.key.hashValue % 3)
+        return Activity.play[slot % Activity.play.count]
+    }
+
+    // MARK: - 演示
+
+    func clearAll() {
+        demoTimers.forEach { $0.invalidate() }
+        demoTimers.removeAll()
+        if let req = pendingRequest, req.canReplyDirectly { onSendReply?(req.id, ["action": "passthrough"]) }
+        pendingRequest = nil
+        requestQueue.removeAll()
+        jumpSeq += 1
+        SessionJumper.cancelVerification()
+        clearJumpNotice()
+        sessions.removeAll(); finished.removeAll(); pops.removeAll(); queue.removeAll(); burst = nil
+    }
+
+    private func enqueueBirthdayBurst() {
+        enqueue(Burst(
+            kind: .hello,
+            agent: .claude,
+            title: L("生日快乐", "Happy Birthday"),
+            subtitle: "",
+            duration: MascotDirector.shared.birthdayBurstDuration(),
+            isBirthday: true
+        ))
+    }
+
+    func hello(allowBirthday: Bool = true) {
+        if allowBirthday, MascotDirector.shared.consumeBirthdayIfDue() {
+            enqueueBirthdayBurst()
+            return
+        }
+        enqueue(Burst(kind: .hello, agent: .claude, title: L("QuotaIsland 已就绪", "QuotaIsland Ready"),
+                      subtitle: L("Claude、Codex、Antigravity 待命中", "Claude, Codex & Antigravity standing by"), duration: 3.2))
+    }
+
+    private func fake(_ agent: AgentKind, _ event: String, _ extra: [String: Any] = [:]) {
+        var e: [String: Any] = ["agent": agent.rawValue, "event": event, "session": "demo-" + agent.rawValue]
+        extra.forEach { e[$0] = $1 }
+        handle(e)
+    }
+
+    private func later(_ t: TimeInterval, _ f: @escaping () -> Void) {
+        let timer = Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in f() }
+        demoTimers.append(timer)
+    }
+
+    private func startDemo(_ a: AgentKind) {
+        let snippets: [String: String] = [
+            "claude": L("QuotaIsland 界面升级方案", "QuotaIsland UI Upgrade"),
+            "codex": L("修 PCB 作业", "Fix PCB Homework"),
+            "antigravity": L("EEE 交流电复数公式整理", "AC Phasor Formula Notes"),
+        ]
+        fake(a, "UserPromptSubmit", ["snippet": snippets[a.rawValue]!])
+        update("\(a.rawValue):demo-\(a.rawValue)") { $0.startedAt = Date().addingTimeInterval(-192) }
+    }
+
+    private func ensureDemoAgentOnStage(_ a: AgentKind) -> Bool {
+        guard settings.isEnabled(a) else { return false }
+        // 这一家已经排在最前面（真实会话或演示会话都算）：什么都不用动。
+        if let first = visibleSessions.first, first.agent == a {
+            if first.isDemo { touch(first.key) }
+            return true
+        }
+        // 否则只起（或续上）演示会话，并且只把演示会话挪到最前面。真实会话的顺序不动：
+        // 演示会话过期、或下一条真实事件进来时会被清掉，岛上原来的主会话自己回来。
+        let demoKey = "\(a.rawValue):demo-\(a.rawValue)"
+        if sessions.contains(where: { $0.key == demoKey }) { touch(demoKey) } else { startDemo(a) }
+        if let i = sessions.firstIndex(where: { $0.key == demoKey }), i != 0 {
+            sessions.insert(sessions.remove(at: i), at: 0)
+        }
+        return visibleSessions.first?.agent == a
+    }
+
+    func demo(kind: String, agent: AgentKind?) {
+        let a = agent ?? .claude
+        let key = "\(a.rawValue):demo-\(a.rawValue)"
+        switch kind {
+        case "hello": hello(allowBirthday: false)
+        case "start": startDemo(a)
+        case "three":
+            for x in AgentKind.allCases { startDemo(x) }
+        case "grill":
+            if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
+            update(key) { $0.waiting = true; $0.activity = .waiting }
+            let q1 = AskQuestionItem(
+                id: "demo-q1",
+                header: L("停靠位置", "Placement"),
+                question: L("平时更喜欢把灵动岛放在屏幕哪里？", "Where do you prefer to place the island?"),
+                options: [
+                    QuickReplyOption(id: "0-0",
+                                     label: L("顶部灵动岛（推荐）", "Top Dynamic Island (Recommended)"),
+                                     detail: L("贴合 MacBook PROLED 开孔，滑上去展开", "Fits MacBook PROLED cutout, hover to expand"),
+                                     recommended: true),
+                    QuickReplyOption(id: "0-1",
+                                     label: L("右上角悬浮岛", "Top-Right Floating Island"),
+                                     detail: L("完全避开系统声音胶囊，独立停靠角落", "Zero overlap with system audio pill"),
+                                     recommended: false),
+                ],
+                multiSelect: false
+            )
+            let q2 = AskQuestionItem(
+                id: "demo-q2",
+                header: L("小组件展示", "Desktop Widget"),
+                question: L("桌面小组件想看哪些数据？（可多选）", "Which metrics do you want on the Desktop Widget?"),
+                options: [
+                    QuickReplyOption(id: "1-0",
+                                     label: L("各家剩余额度百分比", "Remaining Quota %"),
+                                     detail: L("Claude / Antigravity 多窗口进度条", "Claude / Antigravity multi-window bars"),
+                                     recommended: true),
+                    QuickReplyOption(id: "1-1",
+                                     label: L("7 天 Token 柱状图", "7-Day Token Activity Chart"),
+                                     detail: L("看每天消耗趋势和 30 天估算", "Daily usage trend & 30d estimate"),
+                                     recommended: false),
+                    QuickReplyOption(id: "1-2",
+                                     label: L("下次重置倒计时", "Reset Countdown"),
+                                     detail: L("精确到小时与分钟", "Down to hours and minutes"),
+                                     recommended: false),
+                ],
+                multiSelect: true
+            )
+            pendingRequest = PendingRequest(
+                id: "demo-grill",
+                sessionKey: key,
+                agent: a,
+                kind: .question,
+                title: L("\(a.displayName) 等你确认", "\(a.displayName) Waiting for You"),
+                prompt: q1.question,
+                toolName: "AskUserQuestion",
+                options: q1.options,
+                questions: [q1, q2],
+                canReplyDirectly: false,
+                createdAt: Date()
+            )
+        case "approval":
+            if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
+            update(key) { $0.waiting = true; $0.activity = .waiting }
+            pendingRequest = PendingRequest(
+                id: "demo-approval",
+                sessionKey: key,
+                agent: a,
+                kind: .permission,
+                title: L("\(a.displayName) 请求执行命令", "\(a.displayName) Requests Permission"),
+                prompt: "Bash: scripts/build.sh --install",
+                toolName: "Bash",
+                options: [
+                    QuickReplyOption(id: "allow", label: L("允许本次", "Allow Once"), detail: nil, recommended: true),
+                    QuickReplyOption(id: "deny", label: L("拒绝", "Deny"), detail: nil, recommended: false),
+                ],
+                questions: [],
+                canReplyDirectly: false,
+                createdAt: Date()
+            )
+        case "tools":
+            if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
+            let tools = ["Bash", "Read", "Edit", "WebSearch", "mcp__claude-in-chrome__navigate", "TaskUpdate", "mcp__rea__inspect", "Agent"]
+            for (i, t) in tools.enumerated() { later(Double(i) * 3.5) { [weak self] in self?.fake(a, "PreToolUse", ["tool": t]) } }
+        case "play":
+            if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
+            update(key) { $0.activityAt = Date().addingTimeInterval(-60) }
+        case "done":
+            if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
+            fake(a, "Stop")
+        case "archive":
+            archived(title: "教学页更新", cliSession: nil, isDemo: true)
+        case "wait":
+            if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
+            fake(a, "PermissionRequest", ["tool": "Bash"])
+        case "error":
+            if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
+            fake(a, "StopFailure")
+        case "compact":
+            if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
+            fake(a, "PreCompact")
+        case "push":
+            if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
+            fake(a, "PreToolUse", ["tool": "Bash", "kind": "push"])
+        case "commit":
+            if !sessions.contains(where: { $0.key == key }) { startDemo(a) }
+            fake(a, "PreToolUse", ["tool": "Bash", "kind": "commit"])
+        case "egg-birthday":
+            enqueueBirthdayBurst()
+        case "egg-geminids":
+            if ensureDemoAgentOnStage(.antigravity) {
+                MascotDirector.shared.forceEgg(.antigravity, id: "geminids")
+            }
+        case "egg-eclipse":
+            if ensureDemoAgentOnStage(.antigravity) {
+                MascotDirector.shared.forceEgg(.antigravity, id: "eclipse")
+            }
+        case "egg-saver":
+            if ensureDemoAgentOnStage(.codex) {
+                MascotDirector.shared.forceEgg(.codex, id: "screensaver_corner")
+            }
+        case "outing-perimeter": onDemoOuting?(false)
+        case "outing-fullscreen": onDemoOuting?(true)
+        case "clear": clearAll()
+        default:
+            clearAll()
+            hello(allowBirthday: false)
+            later(3.6) { [weak self] in self?.startDemo(.claude) }
+            let tools = ["Bash", "Read", "Edit", "WebSearch", "mcp__claude-in-chrome__navigate", "TaskUpdate", "Agent"]
+            for (i, t) in tools.enumerated() { later(5 + Double(i) * 3) { [weak self] in self?.fake(.claude, "PreToolUse", ["tool": t]) } }
+            later(26) { [weak self] in self?.startDemo(.codex) }
+            later(29) { [weak self] in self?.startDemo(.antigravity) }
+            later(34) { [weak self] in self?.fake(.codex, "PermissionRequest", ["tool": "apply_patch"]) }
+            later(39) { [weak self] in self?.fake(.antigravity, "PreCompact") }
+            later(44) { [weak self] in self?.fake(.claude, "PreToolUse", ["tool": "Bash", "kind": "push"]) }
+            later(49) { [weak self] in self?.fake(.claude, "Stop") }
+            later(54) { [weak self] in self?.fake(.codex, "StopFailure") }
+            later(59) { [weak self] in self?.fake(.antigravity, "Stop") }
+            later(64) { [weak self] in self?.archived(title: "教学页更新", cliSession: nil, isDemo: true) }
+        }
+    }
+}
+
+func clip(_ s: String, _ n: Int) -> String { s.count > n ? String(s.prefix(n)) + "…" : s }
+
+func durationText(_ t: TimeInterval) -> String {
+    let s = Int(t)
+    if s < 60 { return L("\(s) 秒", "\(s)s") }
+    if s < 3600 { return L("\(s / 60) 分 \(s % 60) 秒", "\(s / 60)m \(s % 60)s") }
+    return L("\(s / 3600) 小时 \(s % 3600 / 60) 分", "\(s / 3600)h \(s % 3600 / 60)m")
+}
+
+func clockText(_ t: TimeInterval) -> String {
+    let s = max(0, Int(t))
+    if s >= 3600 { return String(format: "%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60) }
+    return String(format: "%02d:%02d", s / 60, s % 60)
+}

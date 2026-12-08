@@ -1,0 +1,714 @@
+import AppKit
+import SwiftUI
+import Combine
+
+/// 透明、跨所有桌面与全屏空间的浮层面板。
+final class IslandPanel: NSPanel {
+    var allowKey = false
+    override var canBecomeKey: Bool { allowKey }
+    override var canBecomeMain: Bool { false }
+}
+
+final class IslandWindowController: IslandMascotHost {
+    let store: SessionStore
+    let model: IslandModel
+    private let panel: IslandPanel
+    private let host: NSHostingView<IslandView>
+    let system = SystemIslandBridge()
+    private var escapeDirector: EscapeDirector?
+    private var pettingDownAgent: AgentKind?
+    private var petClickTimes: [AgentKind: [Double]] = [:]
+    private var lastUserAppClickAt: Double = -Double.infinity
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
+    private var hoverWork: DispatchWorkItem?
+    private var hoverWorkOnMascot = false
+    private var leaveWork: DispatchWorkItem?
+    private var suppressHoverExpandUntil: Double = -Double.infinity
+    private var petSuppressWork: DispatchWorkItem?
+    private var demoOutingWork: DispatchWorkItem?
+    private var bag = Set<AnyCancellable>()
+    private var scrollMonitor: Any?
+    private var localScrollMonitor: Any?
+    private var swipeAcc = CGSize.zero
+    private var swipeLast = Date.distantPast
+    private var swipeFired = false
+    private var lastToggle = Date.distantPast
+    private var hideNowUntil = Date.distantPast
+    private var wasActive = false
+    private var hidePanelWork: DispatchWorkItem?
+    private var presentPanelWork: DispatchWorkItem?
+    private var lastPointerCheck = Date.distantPast
+
+    private var ourIslandActive: Bool {
+        !store.visibleSessions.isEmpty || store.burst != nil || store.pendingRequest != nil
+    }
+    private var shouldShowPanel: Bool { ourIslandActive || model.peek || model.pinned || store.jumpNotice != nil }
+    /// 只有弹窗可交互 AND 鼠标此刻真的落在可见卡片矩形内时，才关闭鼠标穿透；
+    /// 鼠标在卡片外的任何地方，透明大窗口 100% 穿透，绝不挡住桌面和其他应用的点击！
+    private var panelCanAcceptClicks: Bool {
+        model.peek || model.pinned || store.pendingRequest != nil || store.burst != nil
+    }
+
+    private func updateMousePassthrough(local: CGPoint? = nil) {
+        let p = local ?? mouseLocal()
+        let current = model.layout(store: store, monitor: MonitorHub.shared)
+        var insideCard = false
+        if panelCanAcceptClicks && current.mode != .hidden {
+            if current.rect.insetBy(dx: -4, dy: -4).contains(p) {
+                insideCard = true
+            } else if let b = current.bubble, b.insetBy(dx: -4, dy: -4).contains(p) {
+                insideCard = true
+            }
+        }
+        if !insideCard && current.mode != .hidden && pettableMascot(at: p, layout: current) != nil {
+            insideCard = true
+        }
+        let wantIgnore = !insideCard
+        if panel.ignoresMouseEvents != wantIgnore {
+            panel.ignoresMouseEvents = wantIgnore
+        }
+    }
+
+    init(store: SessionStore, model: IslandModel) {
+        self.store = store
+        self.model = model
+        let size = IslandLayout.panelSize(for: Settings.shared.placement)
+        panel = IslandPanel(contentRect: NSRect(origin: .zero, size: size),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.isFloatingPanel = true
+        panel.worksWhenModal = true
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 3)
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.ignoresMouseEvents = true
+        panel.acceptsMouseMovedEvents = true
+        panel.isMovable = false
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+
+        host = NSHostingView(rootView: IslandView(store: store, model: model))
+        host.sizingOptions = []
+        host.frame = NSRect(origin: .zero, size: size)
+        panel.contentView = host
+
+        Settings.shared.$style.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.model.refresh(); self?.reposition() }
+        }.store(in: &bag)
+        Settings.shared.$placement.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.escapeDirector?.abort("placement changed")
+                self?.cancelHoverTimers()
+                self?.petSuppressWork?.cancel()
+                self?.petSuppressWork = nil
+                self?.suppressHoverExpandUntil = -Double.infinity
+                self?.model.peek = false
+                self?.model.pinned = false
+                self?.model.refresh()
+                self?.reposition()
+            }
+        }.store(in: &bag)
+        Settings.shared.$followPointerDisplay.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.model.refresh(); self?.reposition() }
+        }.store(in: &bag)
+
+        store.$sessions
+            .combineLatest(
+                store.$burst,
+                model.$peek.removeDuplicates().combineLatest(model.$pinned.removeDuplicates()),
+                store.$pendingRequest
+            )
+            .sink { [weak self] _, _, _, req in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    let active = self.ourIslandActive
+                    self.system.fast = active && !Settings.shared.placement.isCorner
+                    if !active && self.model.systemFirst { self.model.systemFirst = false }
+                    if self.wasActive != active { slog(active ? "岛出来了" : "岛收起了") }
+                    if self.wasActive && !active && !Settings.shared.placement.isCorner && Settings.shared.coexistence == .palFirst {
+                        self.giveBackLater(tries: 12)
+                    }
+                    self.wasActive = active
+                    if req != nil {
+                        if self.model.peek { self.model.peek = false }
+                        if self.model.pinned { self.model.pinned = false }
+                    }
+                    if self.model.peek || self.model.pinned || self.store.burst != nil || req != nil || !active {
+                        self.escapeDirector?.abort("island expanded or hidden")
+                    }
+                    self.syncPanelState()
+                    if self.canStartEscape {
+                        self.escapeDirector?.islandBecameCompact()
+                    }
+                }
+            }.store(in: &bag)
+
+        store.$jumpNotice
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.syncPanelState() }
+            }.store(in: &bag)
+
+        model.$peekTab.dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateMousePassthrough() }
+            }.store(in: &bag)
+
+        model.$usageContentHeight.dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateMousePassthrough() }
+            }.store(in: &bag)
+
+        store.$finished.dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateMousePassthrough() }
+            }.store(in: &bag)
+
+        system.onActivityChange = { [weak self] r in
+            self?.model.systemActivity = r.flatMap { self?.toLocal($0) }
+        }
+        system.onTrustChange = { [weak self] t in self?.model.systemVisible = t }
+        system.shouldHide = { [weak self] in
+            guard let self else { return false }
+            guard !Settings.shared.placement.isCorner else { return false }
+            guard Settings.shared.coexistence == .palFirst else { return false }
+            guard self.model.geo.style == .island, !self.model.systemFirst else { return false }
+            guard self.shouldShowPanel else { return false }
+            if Date() < self.hideNowUntil { return true }
+            if let a = self.model.systemActivity, a.insetBy(dx: -12, dy: -12).contains(self.mouseLocal()) { return false }
+            return true
+        }
+
+        let wnc = NSWorkspace.shared.notificationCenter
+        wnc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.handleSpaceOrScreenChange()
+        }
+        wnc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.handleSpaceOrScreenChange()
+        }
+
+        let director = EscapeDirector(host: self, store: store)
+        self.escapeDirector = director
+        store.onTaskCelebrated = { [weak director] agent in
+            director?.noteTaskCompleted(agent: agent)
+        }
+    }
+
+    deinit {
+        cancelHoverTimers()
+        petSuppressWork?.cancel()
+        demoOutingWork?.cancel()
+        hidePanelWork?.cancel()
+        presentPanelWork?.cancel()
+        if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
+        if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
+        if let m = scrollMonitor { NSEvent.removeMonitor(m) }
+        if let m = localScrollMonitor { NSEvent.removeMonitor(m) }
+    }
+
+    func show() {
+        reposition()
+        // 参考 Coucou：面板常驻屏幕（隐藏态为全透明零绘制），绝不 orderOut，确保在所有桌面与全屏空间 100% 跟随！
+        panel.orderFrontRegardless()
+        syncPanelState()
+        let mouseMask: NSEvent.EventTypeMask = [
+            .mouseMoved,
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseUp, .rightMouseUp, .otherMouseUp
+        ]
+        let localMask: NSEvent.EventTypeMask = mouseMask.union([.leftMouseDown])
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseMask) { [weak self] event in
+            if event.type == .leftMouseUp { self?.pettingDownAgent = nil }
+            self?.handlePointerEvent()
+        }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: localMask) { [weak self] event in
+            guard let self else { return event }
+            return self.handleLocalMouseEvent(event)
+        }
+        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] e in self?.handleScroll(e) }
+        localScrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+            if let self, e.window === self.panel, !self.panelCanAcceptClicks {
+                self.handleScroll(e)
+            }
+            return e
+        }
+        system.start(promptForPermission: true)
+    }
+
+    private func handleSpaceOrScreenChange() {
+        if model.refresh() { reposition() }
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.orderFrontRegardless()
+        if !Settings.shared.placement.isCorner {
+            system.forceReprobe()
+        }
+    }
+
+    private func syncPanelState() {
+        hidePanelWork?.cancel()
+        hidePanelWork = nil
+
+        let wantsKey = store.pendingRequest != nil
+        if panel.allowKey != wantsKey { panel.allowKey = wantsKey }
+        if model.pinned || store.burst != nil || store.pendingRequest != nil || !Settings.shared.hoverPeek {
+            cancelHoverTimers()
+        }
+        updateMousePassthrough()
+
+        if shouldShowPanel {
+            if model.refresh() { reposition() }
+            if !panel.isVisible { panel.orderFrontRegardless() }
+            if !model.presented {
+                presentPanelWork?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, self.shouldShowPanel else { return }
+                    if !self.model.presented { self.model.presented = true }
+                }
+                presentPanelWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: work)
+            }
+        } else {
+            presentPanelWork?.cancel()
+            presentPanelWork = nil
+            if model.presented { model.presented = false }
+            if panel.isKeyWindow { panel.resignKey() }
+        }
+    }
+
+    // MARK: 坐标换算
+
+    private func mouseLocal() -> CGPoint {
+        let m = NSEvent.mouseLocation
+        let f = panel.frame
+        return CGPoint(x: m.x - f.minX, y: f.maxY - m.y)
+    }
+
+    private func toLocal(_ r: CGRect) -> CGRect {
+        let primaryH = NSScreen.screens.first?.frame.height ?? 0
+        let f = panel.frame
+        let topCG = primaryH - f.maxY
+        return CGRect(x: r.minX - f.minX, y: r.minY - topCG, width: r.width, height: r.height)
+    }
+
+    private func cutoutCenterCG() -> CGPoint {
+        let g = model.geo
+        let primaryH = NSScreen.screens.first?.frame.height ?? 0
+        let x = g.screenFrame.minX + g.cutout.midX
+        let y = (primaryH - g.screenFrame.maxY) + max(10, g.cutout.height / 2)
+        return CGPoint(x: x, y: y)
+    }
+
+    // MARK: 划一下切换（仅顶部灵动岛模式）
+
+    private func handleScroll(_ e: NSEvent) {
+        guard !Settings.shared.placement.isCorner, model.geo.style == .island else { return }
+        if !e.momentumPhase.isEmpty { return }
+        let now = Date()
+        if e.phase == .began || now.timeIntervalSince(swipeLast) > 0.35 { swipeAcc = .zero; swipeFired = false }
+        swipeLast = now
+        guard inSwipeZone(mouseLocal()) else { return }
+        let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 12
+        swipeAcc.width += e.scrollingDeltaX * k
+        swipeAcc.height += e.scrollingDeltaY * k
+        guard !swipeFired, max(abs(swipeAcc.width), abs(swipeAcc.height)) >= 24,
+              now.timeIntervalSince(lastToggle) > 0.8 else { return }
+        swipeFired = true
+        lastToggle = now
+        toggleSystemFirst()
+    }
+
+    private func inSwipeZone(_ p: CGPoint) -> Bool {
+        let L = model.layout(store: store, monitor: MonitorHub.shared)
+        let top = CGFloat(6 + Settings.shared.pillOffset), pillH = CGFloat(Settings.shared.pillHeight)
+        guard p.y >= 0, p.y <= top + pillH + 8 else { return false }
+        var spans: [CGRect] = []
+        let W = IslandLayout.windowSize.width
+        spans.append(CGRect(x: W / 2 - 80, y: 0, width: 160, height: 1))
+        if L.mode != .hidden { spans.append(L.rect) }
+        if let b = L.bubble { spans.append(b) }
+        if let a = model.systemActivity { spans.append(a) }
+        return spans.contains { p.x >= $0.minX - 6 && p.x <= $0.maxX + 6 }
+    }
+
+    private func giveBackLater(tries: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, !self.ourIslandActive, tries > 0 else { return }
+            if NSEvent.pressedMouseButtons != 0 { self.giveBackLater(tries: tries - 1); return }
+            slog("岛收起了，把我们藏的还回去")
+            self.system.restore(cutout: self.cutoutCenterCG(), onlyIfWeHid: true)
+        }
+    }
+
+    func toggleSystemFirst() {
+        let ourIsland = ourIslandActive
+        slog("划一下 → \(model.systemFirst || !ourIsland ? "小伙伴优先/放回系统的" : "系统优先")")
+        if model.systemFirst || !ourIsland {
+            if ourIsland { model.systemFirst = false; hideNowUntil = Date().addingTimeInterval(2) }
+            else { system.restore(cutout: cutoutCenterCG()) }
+        } else {
+            model.systemFirst = true
+            model.systemFirstSince = Date()
+            if Settings.shared.coexistence == .palFirst {
+                system.restore(cutout: cutoutCenterCG())
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in self?.model.objectWillChange.send() }
+        }
+        model.peek = false
+        model.pinned = false
+        cancelHoverTimers()
+        petSuppressWork?.cancel()
+        petSuppressWork = nil
+        suppressHoverExpandUntil = -Double.infinity
+        escapeDirector?.abort("systemFirst toggled")
+    }
+
+    func reposition() {
+        let placement = Settings.shared.placement
+        let size = IslandLayout.panelSize(for: placement)
+        let origin = model.geo.panelOrigin(placement: placement, panelSize: size)
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        host.frame = NSRect(origin: .zero, size: size)
+    }
+
+    // MARK: 悬停展开逻辑（事件驱动，鼠标静止时零轮询，支持顶部灵动岛 + 四角悬浮岛）
+
+    private func cancelHoverTimers() {
+        hoverWork?.cancel()
+        hoverWork = nil
+        leaveWork?.cancel()
+        leaveWork = nil
+    }
+
+    private func interactionZones(for current: IslandLayout) -> [CGRect] {
+        let placement = Settings.shared.placement
+        var zones: [CGRect] = []
+
+        if placement.isCorner {
+            let ps = IslandLayout.cornerPanelSize
+            switch current.mode {
+            case .hidden:
+                // 角落无任务时：鼠标滑进该角落 48x38 小热区也能偷看
+                let hx: CGFloat = placement.isRight ? (ps.width - 64) : 0
+                let hy: CGFloat = placement.isBottom ? (ps.height - 46) : 0
+                zones = [CGRect(x: hx, y: hy, width: 64, height: 46)]
+            case .compact:
+                zones = [current.rect.insetBy(dx: -8, dy: -8)]
+            case .peek:
+                zones = [current.rect.insetBy(dx: -14, dy: -14)]
+            default:
+                zones = [current.rect.insetBy(dx: -8, dy: -8)]
+            }
+        } else {
+            switch current.mode {
+            case .hidden:
+                // 没有 AI 在跑时：PROLED 灵动岛绝不拦截鼠标，把顶部开孔两侧完全留给菜单栏图标（小螃蟹、» 展开等）和系统灵动岛！
+                // 老款刘海屏也仅限刘海纯黑区域内侧，绝不外扩盖住旁边图标。
+                if current.style == .notch && current.cut.width >= 120 {
+                    zones = [current.cut.insetBy(dx: 8, dy: 2)]
+                }
+            case .compact:
+                // 有任务时仅命中胶囊本体，不往外扩边侵占旁边菜单栏图标
+                zones = [current.rect]
+            case .peek:
+                let expandedZone = current.rect.insetBy(dx: -10, dy: -10)
+                let topBridge = CGRect(x: expandedZone.minX, y: 0, width: expandedZone.width, height: expandedZone.maxY)
+                zones = [expandedZone, topBridge]
+            default:
+                zones = [current.rect]
+            }
+        }
+        if let b = current.bubble { zones.append(b) }
+        return zones
+    }
+
+    private func handlePointerEvent() {
+        let now = Date()
+        let local = mouseLocal()
+
+        // 实时按鼠标是否在可见卡片内切换鼠标穿透：卡片外 100% 不挡任何桌面/应用点击！
+        updateMousePassthrough(local: local)
+
+        if Settings.shared.followPointerDisplay,
+           NSEvent.pressedMouseButtons == 0,
+           store.pendingRequest == nil,
+           !model.peek, !model.pinned,
+           !model.geo.screenFrame.contains(NSEvent.mouseLocation),
+           now.timeIntervalSince(lastPointerCheck) > 0.30 {
+            lastPointerCheck = now
+            if model.refresh() {
+                reposition()
+                if shouldShowPanel { panel.orderFrontRegardless() }
+            }
+        }
+
+        if model.pinned {
+            cancelHoverTimers()
+            return
+        }
+        guard Settings.shared.hoverPeek, store.burst == nil, store.pendingRequest == nil else {
+            if model.peek { model.peek = false }
+            cancelHoverTimers()
+            return
+        }
+
+        let current = model.layout(store: store, monitor: MonitorHub.shared)
+        let inside = interactionZones(for: current).contains { $0.contains(local) }
+
+        if model.peek {
+            hoverWork?.cancel()
+            hoverWork = nil
+            if inside {
+                leaveWork?.cancel()
+                leaveWork = nil
+            } else if NSEvent.pressedMouseButtons == 0, leaveWork == nil {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.leaveWork = nil
+                    guard self.model.peek, !self.model.pinned,
+                          NSEvent.pressedMouseButtons == 0 else { return }
+                    let cur = self.model.layout(store: self.store, monitor: MonitorHub.shared)
+                    let stillInside = self.interactionZones(for: cur).contains { $0.contains(self.mouseLocal()) }
+                    if !stillInside {
+                        self.model.peek = false
+                        self.model.peekTab = .tasks
+                        self.updateMousePassthrough()
+                    }
+                }
+                leaveWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+            }
+        } else if inside {
+            leaveWork?.cancel()
+            leaveWork = nil
+            if CACurrentMediaTime() < suppressHoverExpandUntil {
+                hoverWork?.cancel()
+                hoverWork = nil
+                return
+            }
+            let onMascot = (current.mode == .compact && pettableMascot(at: local, layout: current) != nil)
+            let delay: Double = onMascot ? 0.8 : 0.18
+            if hoverWork != nil && hoverWorkOnMascot != onMascot {
+                hoverWork?.cancel()
+                hoverWork = nil
+            }
+            if hoverWork == nil {
+                hoverWorkOnMascot = onMascot
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.hoverWork = nil
+                    guard CACurrentMediaTime() >= self.suppressHoverExpandUntil,
+                          !self.model.peek, !self.model.pinned,
+                          Settings.shared.hoverPeek,
+                          self.store.burst == nil, self.store.pendingRequest == nil else { return }
+                    let cur = self.model.layout(store: self.store, monitor: MonitorHub.shared)
+                    let stillInside = self.interactionZones(for: cur).contains { $0.contains(self.mouseLocal()) }
+                    if stillInside {
+                        self.model.peek = true
+                        self.updateMousePassthrough()
+                    }
+                }
+                hoverWork = work
+                // 停在收起态可摸吉祥物上时延时 0.8 秒；停在岛上别处仍为 0.18 秒
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            }
+        } else {
+            hoverWork?.cancel()
+            hoverWork = nil
+        }
+    }
+
+    // MARK: 岛内摸一摸与连点彩蛋（IslandPetting）
+
+    private func pettingMode(for mode: IslandMode) -> IslandPetting.Mode {
+        switch mode {
+        case .hidden: return .hidden
+        case .compact: return .compact
+        case .expanded: return .expanded
+        case .peek: return .peek
+        case .reply: return .reply
+        }
+    }
+
+    private func headerBarVisible(for layout: IslandLayout) -> Bool {
+        let hasSessions = !store.visibleSessions.isEmpty
+        if layout.mode == .compact { return hasSessions }
+        return hasSessions && !layout.detachedBelowSystem
+            && (layout.mode == .peek || layout.mode == .reply)
+            && (layout.placement.isCorner || layout.style == .island)
+    }
+
+    private func pettableMascot(at panelLocal: CGPoint, layout: IslandLayout) -> AgentKind? {
+        guard Settings.shared.mouseInteractionEnabled,
+              let stageView = PixelStageView.primaryStageView else { return nil }
+        let mode = pettingMode(for: layout.mode)
+        let headerVis = headerBarVisible(for: layout)
+        let rects = stageView.panelMascotRects(in: panel)
+        for (agent, r) in rects {
+            if layout.mode == .peek {
+                guard headerVis else { continue }
+                // 预览态下摸头命中只往上和两侧扩，不往脚下扩，避免吞掉分段控件上沿的点击
+                let h = IslandPetting.hitRect(mascot: r)
+                let clipped = CGRect(x: h.minX, y: h.minY, width: h.width, height: max(0, r.maxY - h.minY))
+                if clipped.contains(panelLocal) {
+                    return agent
+                }
+            } else if IslandPetting.decide(mode: mode, point: panelLocal, mascot: r, headerBarVisible: headerVis) == .pet {
+                return agent
+            }
+        }
+        return nil
+    }
+
+    private func handleLocalMouseEvent(_ event: NSEvent) -> NSEvent? {
+        if event.type == .leftMouseDown {
+            if event.window === panel, Settings.shared.mouseInteractionEnabled {
+                let p = event.locationInWindow
+                let local = CGPoint(x: p.x, y: panel.frame.height - p.y)
+                let cur = model.layout(store: store, monitor: MonitorHub.shared)
+                if let agent = pettableMascot(at: local, layout: cur) {
+                    pettingDownAgent = agent
+                    cancelHoverTimers()
+                    return nil
+                }
+            }
+            lastUserAppClickAt = CACurrentMediaTime()
+            return event
+        }
+        if event.type == .leftMouseUp {
+            if let agent = pettingDownAgent {
+                pettingDownAgent = nil
+                recordIslandPet(agent: agent)
+                if !model.peek {
+                    hoverWork?.cancel()
+                    hoverWork = nil
+                    suppressHoverExpandUntil = CACurrentMediaTime() + 2.0
+                    petSuppressWork?.cancel()
+                    let suppressWork = DispatchWorkItem { [weak self] in
+                        guard let self else { return }
+                        self.petSuppressWork = nil
+                        self.suppressHoverExpandUntil = -Double.infinity
+                        self.handlePointerEvent()
+                    }
+                    petSuppressWork = suppressWork
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: suppressWork)
+                }
+                updateMousePassthrough()
+                return nil
+            }
+            handlePointerEvent()
+            return event
+        }
+        handlePointerEvent()
+        return event
+    }
+
+    private func recordIslandPet(agent: AgentKind) {
+        let now = CACurrentMediaTime()
+        var times = (petClickTimes[agent] ?? []).filter { now - $0 <= 2.0 }
+        times.append(now)
+        if times.count >= 5 {
+            petClickTimes[agent] = []
+            _ = MascotDirector.shared.request(agent, path: "mouse.fiveClicks")
+        } else {
+            petClickTimes[agent] = times
+            _ = MascotDirector.shared.request(agent, path: "mouse.pet")
+        }
+    }
+
+    func noteUserActivation() {
+        lastUserAppClickAt = CACurrentMediaTime()
+    }
+
+    func demoOuting(tier: EscapeDirector.OutingTier) {
+        guard let director = escapeDirector, !director.isOut, !Etiquette.reduceMotion else { return }
+        let wasExpanded = model.peek || model.pinned
+        if model.peek { model.peek = false }
+        if model.pinned { model.pinned = false }
+        if wasExpanded { cancelHoverTimers() }
+        if store.visibleSessions.isEmpty {
+            store.demo(kind: "start", agent: .claude)
+            scheduleDemoOuting(tier: tier, retriesRemaining: 8, delay: 0.75)
+        } else {
+            scheduleDemoOuting(tier: tier, retriesRemaining: 5, delay: wasExpanded ? 0.25 : 0)
+        }
+    }
+
+    private func scheduleDemoOuting(tier: EscapeDirector.OutingTier, retriesRemaining: Int, delay: Double) {
+        demoOutingWork?.cancel()
+        demoOutingWork = nil
+        let run: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.demoOutingWork = nil
+            guard let director = self.escapeDirector, !director.isOut, !Etiquette.reduceMotion else { return }
+            if self.canStartEscape,
+               let agent = self.candidateEscapeAgent(),
+               self.mascotBox(for: agent) != nil {
+                director.demoOuting(tier: tier)
+                return
+            }
+            guard retriesRemaining > 0 else { return }
+            self.scheduleDemoOuting(tier: tier, retriesRemaining: retriesRemaining - 1, delay: 0.1)
+        }
+        if delay <= 0 {
+            run()
+        } else {
+            let work = DispatchWorkItem(block: run)
+            demoOutingWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    // MARK: IslandMascotHost（供 EscapeDirector 读写岛内实测坐标与交接）
+
+    var canStartEscape: Bool {
+        model.presented
+            && !model.peek
+            && !model.pinned
+            && store.burst == nil
+            && store.pendingRequest == nil
+            && !store.visibleSessions.isEmpty
+    }
+
+    var isUserInteractingWithApp: Bool {
+        if CACurrentMediaTime() - lastUserAppClickAt < 1.2 { return true }
+        return NSApp.windows.contains { w in
+            w.isVisible && w !== panel && !(w is StagePanel) && !(w is HitPanel) && (w.isKeyWindow || w.isMainWindow)
+        }
+    }
+
+    func mascotBox(for agent: AgentKind) -> StageMascotBox? {
+        guard canStartEscape, let stageView = PixelStageView.primaryStageView else { return nil }
+        return stageView.screenMascotBox(for: agent)
+    }
+
+    func candidateEscapeAgent() -> AgentKind? {
+        guard canStartEscape, let stageView = PixelStageView.primaryStageView else { return nil }
+        let onStageAgents = Set(stageView.mascotHomes.keys)
+        guard !onStageAgents.isEmpty else { return nil }
+        let now = Date()
+        let sessions = store.visibleSessions
+        var working: [AgentKind] = []
+        var idle: [AgentKind] = []
+        for (i, s) in sessions.enumerated() where onStageAgents.contains(s.agent) {
+            let act = store.currentActivity(s, now: now, index: i)
+            let isPlay = (act == .walk || act == .ball || act == .dance || act == .signature)
+            if !s.waiting && !isPlay {
+                if !working.contains(s.agent) { working.append(s.agent) }
+            } else {
+                if !idle.contains(s.agent) { idle.append(s.agent) }
+            }
+        }
+        if let firstWorking = working.first { return firstWorking }
+        if !idle.isEmpty { return idle.randomElement() }
+        return onStageAgents.randomElement()
+    }
+
+    func freezeMascot(_ agent: AgentKind, frozen: Bool) {
+        MascotDirector.shared.setFrozen(agent, frozen)
+    }
+
+    func setMascotHidden(_ agent: AgentKind, hidden: Bool) {
+        MascotDirector.shared.setDetached(agent, hidden)
+    }
+}

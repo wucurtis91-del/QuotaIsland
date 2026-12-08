@@ -1,0 +1,182 @@
+import Foundation
+
+/// 吉祥物此刻在演什么。
+enum Activity: String, CaseIterable {
+    // 干活（按工具定）
+    case thinking, typing, reading, writing, searching, browsing, planning, tinkering, subagent
+    // 玩耍（一阵子没有新事件时轮着来）
+    case walk, ball, dance, signature
+    // 状态
+    case waiting, dizzy, squish
+
+    static let play: [Activity] = [.walk, .ball, .dance, .signature]
+    static let demoTour: [Activity] = [.thinking, .typing, .reading, .writing, .searching,
+                                       .browsing, .planning, .tinkering, .subagent,
+                                       .walk, .ball, .dance, .signature]
+
+    var label: String {
+        switch self {
+        case .thinking: return L("在想事情", "Thinking")
+        case .typing: return L("在敲命令", "Running command")
+        case .reading: return L("在看文件", "Reading")
+        case .writing: return L("在改代码", "Editing")
+        case .searching: return L("在搜东西", "Searching")
+        case .browsing: return L("在用浏览器", "Browsing")
+        case .planning: return L("在排计划", "Planning")
+        case .tinkering: return L("在捣鼓工具", "Using tool")
+        case .subagent: return L("叫了帮手", "Subagent")
+        case .walk: return L("边干边散步", "Strolling")
+        case .ball: return L("边干边玩球", "Playing")
+        case .dance: return L("边干边跳舞", "Dancing")
+        case .signature: return L("边干边玩", "Vibing")
+        case .waiting: return L("等你确认", "Waiting")
+        case .dizzy: return L("出错了", "Failed")
+        case .squish: return L("在整理记忆", "Compacting")
+        }
+    }
+
+    /// 工具名 → 动画。
+    static func forTool(_ raw: String) -> Activity {
+        let t = raw.lowercased()
+        if ["askuserquestion", "ask_question", "exitplanmode"].contains(t) { return .waiting }
+        if t == "task" || t == "agent" || t.contains("spawn") || t.contains("subagent") { return .subagent }
+        if t.contains("claude-in-chrome") || t.contains("claude_browser") || t.contains("computer-use")
+            || t.contains("browser") || t.contains("playwright") { return .browsing }
+        if t.contains("update_plan") || t.contains("todo") || t.hasPrefix("task") { return .planning }
+        if t == "bash" || t.contains("shell") || t.contains("exec") || t.contains("command")
+            || t.contains("terminal") || t == "killshell" || t == "bashoutput" { return .typing }
+        if t == "edit" || t == "write" || t == "multiedit" || t.contains("notebookedit")
+            || t.contains("patch") || t.contains("write") || t.contains("edit") || t.contains("replace") { return .writing }
+        if t == "grep" || t == "glob" || t.contains("search") || t.contains("find") || t.contains("grep") { return .searching }
+        if t == "read" || t.contains("read") || t.contains("fetch") || t.contains("view")
+            || t.contains("get_") || t.contains("list") || t == "ls" { return .reading }
+        if t.hasPrefix("mcp__") { return .tinkering }
+        return .tinkering
+    }
+}
+
+struct PalSession: Identifiable, Equatable {
+    let key: String
+    let agent: AgentKind
+    let sessionId: String
+    var title: String
+    var startedAt: Date
+    var enteredAt: Date
+    var lastEventAt: Date
+    var activity: Activity
+    var activityAt: Date
+    var waiting: Bool = false
+    var waitingReason: String = ""
+    var subagents: Int = 0
+    /// 用于一键大图标跳转回对应软件/终端标签页的路由线索。
+    var cwd: String? = nil
+    var termProgram: String? = nil
+    var tty: String? = nil
+    var hostPid: Int32? = nil          // 控制终端所属宿主进程 pid（防 tty 回收误跳）
+    var hostSessionId: String? = nil   // Claude 桌面版的 local_… 会话 id
+    var entrypoint: String? = nil      // CLAUDE_CODE_ENTRYPOINT
+    var hostBundleId: String? = nil    // 承载会话的 App
+    var itermSessionId: String? = nil
+    var rootSessionId: String? = nil   // Antigravity 子代理所属的根会话
+    var turnAsk: String? = nil         // 回合结束 wrap_up 的提问（等你决定）
+    var turnAskOptions: [String] = []  // wrap_up 的选项预览（仅展示，不可点）
+    var turnAskNotified: String? = nil // 已弹过卡片的 turnAsk，避免重复发卡
+    var isDemo: Bool = false
+    /// 卡片没带原会话时临时拼出来的占位会话（sessionId "default"），没有可定位的目标，只叫软件到前台。
+    var isPlaceholder: Bool = false
+    var id: String { key }
+}
+
+/// 做完的会话在任务列表里保留的「已完成」卡片（跳转仍使用原会话的路由字段）。
+struct FinishedCard: Identifiable, Equatable {
+    var id: String { session.key }
+    var session: PalSession
+    var title: String
+    var finishedAt: Date
+    var elapsed: TimeInterval
+    var failed: Bool
+}
+
+/// 跳转只激活了软件或失败时的轻量提示（不展示会话 id / 标题）。
+struct JumpNotice: Identifiable, Equatable {
+    let id = UUID()
+    let agent: AgentKind
+    let isFailure: Bool
+    let text: String
+}
+
+enum BurstKind: String {
+    case hello, done, archived, waiting, error, compacting, push
+}
+
+struct Burst: Identifiable, Equatable {
+    let id = UUID()
+    var kind: BurstKind
+    var agent: AgentKind
+    var title: String
+    var subtitle: String
+    var start: Date = Date()
+    var duration: Double
+    /// 触发此事件对应的原会话，点击完成/出错动画卡片可直接跳转回去。
+    var sourceSession: PalSession? = nil
+    /// 可选的选项预览（仅展示，不作为可点按钮），如 wrap_up 的候选操作。
+    var optionsPreview: [String] = []
+    /// 可选的卡片底部跳转文案覆盖（默认「点卡片跳回原会话」）。
+    var jumpLabel: String? = nil
+    /// 生日彩蛋卡片标记（复用 .hello 三只同台，不新增 BurstKind）。
+    var isBirthday: Bool = false
+}
+
+enum PopKind { case step, commit }
+
+struct Pop: Identifiable, Equatable {
+    let id = UUID()
+    var sessionKey: String
+    var kind: PopKind
+    var start: Date = Date()
+}
+
+// MARK: - 跨桌面 Grill / 选择 / 审批 快捷回复请求
+
+enum PendingRequestKind: String, Equatable {
+    case question    // AskUserQuestion / grill-me / 多选提问
+    case permission  // PermissionRequest（命令/文件审批）
+    case elicitation // Elicitation（表单/输入）
+}
+
+struct QuickReplyOption: Identifiable, Equatable {
+    let id: String
+    let label: String
+    let detail: String?
+    let recommended: Bool
+}
+
+/// 单道 AskUserQuestion（参考 Coucou 的 AskQuestion.swift，支持 1-4 题、副标题说明与多选）。
+struct AskQuestionItem: Identifiable, Equatable {
+    let id: String
+    let header: String
+    let question: String
+    let options: [QuickReplyOption]
+    let multiSelect: Bool
+
+    var hasDescriptions: Bool {
+        options.contains { !($0.detail ?? "").isEmpty }
+    }
+}
+
+struct PendingRequest: Identifiable, Equatable {
+    let id: String              // requestId，用于回写 Unix socket
+    let sessionKey: String
+    let agent: AgentKind
+    let kind: PendingRequestKind
+    let title: String
+    let prompt: String
+    let toolName: String?
+    let options: [QuickReplyOption]
+    /// 多题/多选结构化问题（1-4 题）；为空时回退到单题 prompt + options。
+    let questions: [AskQuestionItem]
+    let canReplyDirectly: Bool  // true 表示可通过 hook 同步回写；false 表示演示或跳回原软件
+    let createdAt: Date
+    /// 发请求时的会话快照：会话已被移出列表时，「跳回原会话」仍有路由线索可用。
+    var session: PalSession? = nil
+}
