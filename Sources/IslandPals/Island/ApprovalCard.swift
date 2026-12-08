@@ -11,8 +11,10 @@ struct ApprovalCardBody: View {
     @FocusState private var noteFocused: Bool
     /// 这块正文实际拿到的宽度。岛的高度（IslandModel.replyHeight）用面板宽度减同样的边距来算，两边量的是同一个宽度。
     @State private var contentWidth = ApprovalMetrics.contentWidth(panelWidth: ApprovalMetrics.defaultPanelWidth)
-    /// 面板此刻是不是键盘窗口。不是的话 ⌘↩ / ⌘− 根本到不了这里，就不显示快捷键提示。
+    /// 面板此刻是不是键盘窗口。全局快捷键注册不上时，⌘↩ / ⌘− 只有面板拿着键盘才到得了这里。
     @State private var panelIsKey = false
+    /// ⌘↩ / ⌘− 注册成了全局快捷键：卡片在岛上时在哪都能按，不用把鼠标移过来（见 ApprovalHotkeys）。
+    @State private var globalKeys = false
     /// 放不下、要滚的命令 / 补丁已经滚到底：到底了底边就不再淡出。
     @State private var scrolledToEnd = false
     /// 这张卡出现的时刻（系统开机以来的秒数）。onAppear 每个请求都会重设（视图按 request.id 重建）。
@@ -72,6 +74,15 @@ struct ApprovalCardBody: View {
         .onAppear {
             appearedAt = ProcessInfo.processInfo.systemUptime
             panelIsKey = NSApp.keyWindow is IslandPanel
+            globalKeys = ApprovalHotkeys.shared.attach(id: request.id, allowEnabled: !risky)
+        }
+        .onDisappear {
+            ApprovalHotkeys.shared.detach(id: request.id)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ApprovalHotkeys.fired)) { n in
+            guard let id = n.userInfo?["id"] as? String, id == request.id,
+                  let raw = n.userInfo?["action"] as? UInt32, let action = ApprovalHotkeys.Action(rawValue: raw) else { return }
+            submitFromHotkey(action)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
             if n.object is IslandPanel { panelIsKey = true }
@@ -227,6 +238,20 @@ struct ApprovalCardBody: View {
         store.submitApproval(choice, for: request.id)
     }
 
+    /// 全局快捷键按下。卡片出来不到 0.4 秒不算数：你正要给别的应用按 ⌘↩ 时卡片刚好弹出来，不会被允许掉。
+    /// 按住不放的连发在 ApprovalHotkeys 里已经滤掉了。
+    private func submitFromHotkey(_ action: ApprovalHotkeys.Action) {
+        guard ProcessInfo.processInfo.systemUptime - appearedAt >= 0.4 else { return }
+        switch action {
+        case .allow:
+            guard !risky else { return }
+            store.submitApproval(.allowOnce, for: request.id)
+        case .deny:
+            let t = denyNote.trimmingCharacters(in: .whitespacesAndNewlines)
+            store.submitApproval(.deny(t.isEmpty ? nil : t), for: request.id)
+        }
+    }
+
     /// 键盘触发的提交（⌘↩ / ⌘− / 备注框回车）不算数的情况：按住不放的连发，或卡片出来还不到 0.4 秒。
     /// 免得按住 ⌘↩ 一路把后面排队的卡片全允许掉，或给上一张按的键落到刚换上来的这张。鼠标点击不受影响。
     private var keyboardSubmitBlocked: Bool {
@@ -235,8 +260,9 @@ struct ApprovalCardBody: View {
         return ProcessInfo.processInfo.systemUptime - appearedAt < 0.4
     }
 
-    /// shortcut：按钮上一直标着快捷键，让人知道能按。面板没拿键盘时（鼠标不在卡片上）标得暗一些，
-    /// 那时按了会落到正在用的应用里，页脚会说「鼠标移到卡片上就能用快捷键」。提示里的「−」是减号键（U+2212 只为显示清楚）。
+    /// shortcut：按钮上一直标着快捷键，让人知道能按。全局快捷键注册上了就一直是亮的；
+    /// 注册不上（被别的应用占了）时退回老办法：鼠标没在卡片上时标得暗一些，页脚说「鼠标移到卡片上就能用快捷键」。
+    /// 提示里的「−」是减号键（U+2212 只为显示清楚）。
     private func choiceButton(_ title: String, emphasized: Bool, shortcut: String? = nil,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -246,8 +272,8 @@ struct ApprovalCardBody: View {
                 if let shortcut {
                     Text(shortcut)
                         .font(.system(size: 11, weight: .regular))
-                        .opacity(panelIsKey ? 0.72 : 0.38)
-                        .animation(.easeOut(duration: 0.15), value: panelIsKey)
+                        .opacity(shortcutsLive ? 0.72 : 0.38)
+                        .animation(.easeOut(duration: 0.15), value: shortcutsLive)
                 }
             }
                 .foregroundStyle(emphasized ? Pal.ink : Pal.ink2)
@@ -260,9 +286,12 @@ struct ApprovalCardBody: View {
         .modifier(PalControlGlass(shape: Capsule(), selected: emphasized))
     }
 
-    /// 鼠标不在卡片上时（面板没拿键盘）告诉你快捷键怎么用；移上来以后按钮上的快捷键变亮，这句就收起。
+    /// 现在按 ⌘↩ / ⌘− 能不能到这张卡：全局快捷键注册上了，或者面板正拿着键盘。
+    private var shortcutsLive: Bool { globalKeys || panelIsKey }
+
+    /// 只在全局快捷键注册不上、鼠标又不在卡片上时出现。
     private var shortcutHint: String? {
-        panelIsKey ? nil : L("鼠标移到卡片上就能用快捷键", "Hover the card to use shortcuts")
+        shortcutsLive ? nil : L("鼠标移到卡片上就能用快捷键", "Hover the card to use shortcuts")
     }
 
     private var footer: some View {
