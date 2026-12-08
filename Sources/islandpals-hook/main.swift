@@ -3,7 +3,7 @@ import PalsCore
 
 // 用法：
 //   islandpals-hook <agent> [event]        钩子调用：从标准输入读那家的钩子 JSON
-//   islandpals-hook demo <kind> [agent]    手动演示：start/done/archive/wait/grill/approval/error/compact/push/tools/all/hello/clear
+//   islandpals-hook demo <kind> [agent]    手动演示：名字见下面的 demoKinds；不认识的名字 App 不做任何事
 // 任何情况下都 0 退出，绝不让 agent 报错或被挡住。
 
 let args = CommandLine.arguments
@@ -13,7 +13,18 @@ let first = positional.first?.lowercased() ?? "claude"
 let secondArg = positional.dropFirst().first
 let token = PalsWire.readToken()
 
+// App 里 SessionStore.demo 认的演示名（和它保持一致）。不在这里的名字 App 会忽略，这里先在终端说一声。
+let demoKinds: Set<String> = [
+    "all", "hello", "start", "three", "grill", "approval", "approval-risk", "approval-edit",
+    "tools", "play", "done", "archive", "wait", "error", "compact", "push", "commit", "clear",
+    "egg-birthday", "egg-geminids", "egg-eclipse", "egg-saver", "outing-perimeter", "outing-fullscreen",
+]
+
 if first == "demo" {
+    if let k = secondArg, !demoKinds.contains(k) {
+        FileHandle.standardError.write("不认识的演示名：\(k)。可用：\(demoKinds.sorted().joined(separator: " "))\n".data(using: .utf8)!)
+        exit(0)
+    }
     var msg: [String: Any] = ["v": 1, "token": token, "event": "Demo",
                               "kind": secondArg ?? "all",
                               "ts": Date().timeIntervalSince1970]

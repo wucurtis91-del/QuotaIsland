@@ -1149,7 +1149,7 @@ final class SessionStore: ObservableObject {
         case "outing-perimeter": onDemoOuting?(false)
         case "outing-fullscreen": onDemoOuting?(true)
         case "clear": clearAll()
-        default:
+        case "all":
             clearAll()
             hello(allowBirthday: false)
             later(3.6) { [weak self] in self?.startDemo(.claude) }
@@ -1164,6 +1164,9 @@ final class SessionStore: ObservableObject {
             later(54) { [weak self] in self?.fake(.codex, "StopFailure") }
             later(59) { [weak self] in self?.fake(.antigravity, "Stop") }
             later(64) { [weak self] in self?.archived(title: "教学页更新", cliSession: nil, isDemo: true) }
+        default:
+            // 不认识的演示名什么都不做。以前这里会清空岛上的会话、播完整演示，打错一个字就把真实会话清掉。
+            NSLog("QuotaIsland: unknown demo kind %@, ignored", kind)
         }
     }
 }
