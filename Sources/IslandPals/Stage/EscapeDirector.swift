@@ -794,12 +794,14 @@ final class EscapeDirector {
             let ptr = PointerProbe.sample(space: cur.space, now: now)
             // 脚下的窗口被拖动：人和平台一起平移（只读这一个窗口的位置）
             if let d = cur.ride.step(ledge: behavior.standingLedge, world: cur.world, now: now,
-                                        mouseDown: ptr.leftDown, space: cur.space),
+                                        mouseDown: ptr.leftDown, space: cur.space, pointer: ptr.p),
                cur.ride.windowID != nil {
                 cur.world = cur.ride.align(cur.world)
                 cur.phys = PhysicsWorld(cur.world)
                 behavior.ride(by: d)
             }
+            // 脚下的窗口是被系统挪走的（点桌面让窗口让开等）：不跟，马上重扫，从原地掉下去
+            if cur.ride.consumeLeftBehind() { cur.nextWorldScan = 0 }
             let (frame, events) = behavior.tick(now: now, dt: CGFloat(dt), pointer: ptr,
                                                 world: cur.phys, island: cur.islandFeet, interactive: interactive)
             for e in events {

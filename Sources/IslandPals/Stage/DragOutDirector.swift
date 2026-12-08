@@ -1,6 +1,23 @@
 import AppKit
 import Combine
+import os
 import QuartzCore
+
+private let dragLog = Logger(subsystem: "IslandPals", category: "dragout")
+
+/// 当前桌面（Space）的编号。「点按墙纸以显示桌面」这类操作也可能让系统发「换桌面」通知，桌面其实没换；
+/// 收到通知时用它核对，真换了才把外面的吉祥物收回去。私有接口，取不到时返回 nil（按真换了处理）。
+enum ActiveSpace {
+    private typealias ConnFn = @convention(c) () -> Int32
+    private typealias SpaceFn = @convention(c) (Int32) -> UInt64
+    private static let fns: (conn: ConnFn, space: SpaceFn)? = {
+        guard let h = dlopen(nil, RTLD_NOW),
+              let c = dlsym(h, "CGSMainConnectionID"),
+              let s = dlsym(h, "CGSGetActiveSpace") else { return nil }
+        return (unsafeBitCast(c, to: ConnFn.self), unsafeBitCast(s, to: SpaceFn.self))
+    }()
+    static func current() -> UInt64? { fns.map { $0.space($0.conn()) } }
+}
 
 /// 岛这边给「拖出来的吉祥物」用的口子。坐标都是 AppKit 全局坐标。
 protocol DragOutHost: AnyObject {
@@ -35,6 +52,8 @@ final class DragOutDirector {
     }
 
     static let idleReturnSeconds: Double = 40
+    /// 朝岛甩回去至少要这么快（pt/s）。
+    static let flingMinSpeed: CGFloat = 700
     static let maxStaySeconds: Double = 300
     static let maxOut = 6
     /// 面板里那只小图的格子大小（PixelSprite px 2）。
@@ -53,6 +72,8 @@ final class DragOutDirector {
     private var checkTimer: DispatchSourceTimer?
     private var screenObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
+    /// 舞台打开时所在的桌面编号（见 ActiveSpace）。
+    private var spaceAtOpen: UInt64?
     private var bag = Set<AnyCancellable>()
 
     var isActive: Bool { !pals.isEmpty }
@@ -192,11 +213,39 @@ final class DragOutDirector {
         ) { [weak self] _ in
             self?.abortAll("screen parameters changed")
         }
+        spaceAtOpen = ActiveSpace.current()
         spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            self?.abortAll("space changed")
+            guard let self else { return }
+            let now = ActiveSpace.current()
+            if let now, let was = self.spaceAtOpen, now == was {
+                dragLog.notice("space-change notice but same space \(now, privacy: .public): keep playing")
+                return
+            }
+            dragLog.notice("space changed \(String(describing: self.spaceAtOpen), privacy: .public) → \(String(describing: now), privacy: .public): stay, drop off windows, rescan")
+            self.spaceAtOpen = now
+            self.dropEveryoneOffWindows()
         }
+    }
+
+    /// 换了桌面：舞台本来就在每个桌面上，吉祥物不收回去。原来脚下的窗口在别的桌面了，先当它们都没了
+    /// （站在窗口上的都从原地掉下来），马上重扫这个桌面上的窗口，掉的途中碰到窗口就落在上面。
+    private func dropEveryoneOffWindows() {
+        guard let stage else { return }
+        let bare = World.bare(space: stage.space)
+        world = bare
+        phys = PhysicsWorld(bare)
+        for pal in pals {
+            guard case .live(var beh) = pal.phase, !beh.isHeld else { continue }
+            if beh.reconcile(world: phys).contains(.starsOff) {
+                pal.fx.setStars(above: nil)
+                pal.starsOn = false
+            }
+            pal.ride = WindowRide()
+            pal.phase = .live(beh)
+        }
+        nextWorldScan = 0
     }
 
     private func teardownAll() {
@@ -306,16 +355,21 @@ final class DragOutDirector {
         case .live(var beh):
             // 脚下的窗口被拖动：人和平台一起平移
             if let w = world,
-               let d = pal.ride.step(ledge: beh.standingLedge, world: w, now: now, mouseDown: ptr.leftDown, space: space) {
+               let d = pal.ride.step(ledge: beh.standingLedge, world: w, now: now, mouseDown: ptr.leftDown, space: space,
+                                     pointer: ptr.p) {
                 world = pal.ride.align(w)
                 phys = PhysicsWorld(world!)
                 beh.ride(by: d)
             }
+            // 脚下的窗口是被系统挪走的（点桌面空白处让所有窗口让开等）：不跟，马上重扫，从原地掉下去
+            if pal.ride.consumeLeftBehind() { nextWorldScan = 0 }
 
             let wasHeld = beh.isHeld
             let island = islandPoint(for: pal, space: space)
+            let xBefore = beh.body.pos.x
             let (raw, events) = beh.tick(now: now, dt: CGFloat(dt), pointer: ptr, world: phys,
                                          island: island, interactive: interactive || wasHeld)
+            var exitedTop = false
             for e in events {
                 switch e {
                 case .fx(let kind, let at): pal.fx.emit(kind, at: at, cell: beh.cfg.cell)
@@ -323,8 +377,13 @@ final class DragOutDirector {
                 case .starsOff:
                     pal.starsOn = false
                     pal.fx.setStars(above: nil)
-                case .note: break
+                case .note(let s): if s.hasPrefix("exitedTop") { exitedTop = true }
                 }
+            }
+            if wasHeld {
+                pal.trail.append((now, ptr.p))
+                pal.trail.removeAll { now - $0.t > 0.2 }
+                if !pal.carryArmed, host?.dragOutDropsIntoPanel(NSEvent.mouseLocation) != true { pal.carryArmed = true }
             }
 
             // 刚拎出来的一小段：从小格（或岛上）的大小长到舞台大小，最开始几帧不描边（和原来那只对得上）
@@ -344,16 +403,52 @@ final class DragOutDirector {
             pal.hit.apply(pal.gate.decide(now: now, pal: beh.rect, pointerDistance: beh.sense.distance,
                                           held: beh.isHeld, interactive: interactive && !carriedFromPanel))
 
-            // 松手：落在岛上或展开着的面板上 = 放回去，直接顺滑地落回自己的位子
-            if wasHeld, !beh.isHeld {
-                if pal.releasedAt == nil { pal.releasedAt = now }
-                if host?.dragOutDropsIntoPanel(NSEvent.mouseLocation) == true {
+            // 松手：落在岛上或展开着的面板上，或者朝岛用力一甩 = 放回去，直接顺滑地落回自己的位子
+            if beh.isHeld { pal.releasePending = false }
+            if wasHeld || pal.releasePending, !beh.isHeld {
+                pal.releasePending = false
+                let firstCarry = pal.releasedAt == nil
+                if firstCarry { pal.releasedAt = now }
+                let at = NSEvent.mouseLocation
+                pal.trail.append((now, ptr.p))
+                let v = PalPhysics.releaseVelocity(samples: pal.trail, window: 0.08)
+                pal.trail = []
+                let speed = hypot(v.dx, v.dy)
+                let armed = !firstCarry || pal.carryArmed
+                let onSpot = droppedOnOwnSpot(pal, at: at)
+                let inZone = host?.dragOutDropsIntoPanel(at) == true
+                let onIsland = onSpot || (armed && inZone)
+                let flung = !onIsland && flungAtIsland(from: ptr.p, v: v, pal: pal, space: space)
+                dragLog.notice("""
+                    release at (\(Int(at.x)), \(Int(at.y))) hand v=(\(Int(v.dx)), \(Int(v.dy))) first=\(firstCarry) \
+                    armed=\(armed) onSpot=\(onSpot) inZone=\(inZone) flung=\(flung)
+                    """)
+                if onIsland || flung {
                     pal.phase = .live(beh)
-                    goHome(pal, beh: beh, now: now, space: space, force: true, settle: true)
+                    goHome(pal, beh: beh, now: now, space: space, force: true, settle: true,
+                           speed: flung ? speed : nil)
                     return
                 }
+                pal.thrownAt = speed >= Self.flingMinSpeed * 0.6 ? now : nil
             }
             pal.phase = .live(beh)
+
+            // 甩出去还在往上飞：飞进岛的范围，或者在岛附近飞出屏幕上沿，都算甩回去了（不再从岛里掉出来）
+            if let t0 = pal.thrownAt, !beh.isHeld {
+                if now - t0 > 1.5 || beh.body.grounded {
+                    pal.thrownAt = nil
+                } else if exitedTop || beh.body.vel.dy < -120 {
+                    let c = CGPoint(x: beh.rect.midX, y: beh.rect.midY)
+                    let nearIslandTop = exitedTop && abs(xBefore - island.x) <= 260
+                    if nearIslandTop || host?.dragOutDropsIntoPanel(space.toAppKit(c)) == true {
+                        dragLog.notice("thrown pal reached the island (exitedTop=\(exitedTop)): go home")
+                        pal.thrownAt = nil
+                        goHome(pal, beh: beh, now: now, space: space, force: true, settle: true,
+                               speed: max(Self.flingMinSpeed, hypot(beh.body.vel.dx, beh.body.vel.dy)))
+                        return
+                    }
+                }
+            }
 
             guard pal.releasedAt != nil, !beh.isHeld else { return }
             let alive = host?.dragOutSessionAlive(pal.key) ?? false
@@ -376,7 +471,8 @@ final class DragOutDirector {
                     let target = CGPoint(x: r.midX, y: r.maxY)
                     if hypot(target.x - motion.target.x, target.y - motion.target.y) > 3 {
                         let m2 = motion.kind == .settle
-                            ? HomingMotion.settle(from: pal.lastFrame, target: target, targetCell: box.cell)
+                            ? HomingMotion.settle(from: pal.lastFrame, target: target, targetCell: box.cell,
+                                                  speed: motion.flingSpeed)
                             : HomingMotion.plan(agent: pal.agent, from: pal.lastFrame.pos, fromCell: pal.lastFrame.cell,
                                                 target: target, targetCell: box.cell)
                         pal.phase = .homing(m2, start: now, replans: replans + 1)
@@ -418,11 +514,19 @@ final class DragOutDirector {
     }
 
     /// 回家：问岛要位置；暂时回不去就等（最多等 20 秒，之后原地淡出）。`force`：放回面板时立刻回，不等空闲。
-    /// `settle`：是用户亲手放回岛上的，从手里那一帧直接滑进位子（不爬不跳）。
-    private func goHome(_ pal: FreePal, beh: PalBehavior, now: Double, space: StageSpace, force: Bool, settle: Bool = false) {
+    /// `settle`：是用户亲手放回岛上的，从手里那一帧直接滑进位子（不爬不跳）；`speed` 给了就是甩回去的，按甩的速度飞。
+    private func goHome(_ pal: FreePal, beh: PalBehavior, now: Double, space: StageSpace, force: Bool,
+                        settle: Bool = false, speed: CGFloat? = nil) {
         if !force, now - pal.lastHomeCheck < 0.5 { return }
         pal.lastHomeCheck = now
         guard let box = host?.dragOutHome(for: pal.key, agent: pal.agent), box.displayID == space.displayID else {
+            if settle {
+                // 用户放回岛上了，但岛上这会儿没它的位子（正弹审批卡、在放庆祝动画……）：不让它掉下去留在外面，
+                // 原地淡出，岛上那只直接出现
+                dragLog.notice("dropped back but no home right now: fade into the island")
+                startFading(pal, now: now)
+                return
+            }
             if pal.waitingHomeSince == nil { pal.waitingHomeSince = now }
             if let since = pal.waitingHomeSince, now - since > 20 { startFading(pal, now: now) }
             return
@@ -435,7 +539,7 @@ final class DragOutDirector {
         let r = space.fromAppKit(box.rect)
         let target = CGPoint(x: r.midX, y: r.maxY)
         let motion = settle
-            ? HomingMotion.settle(from: pal.lastFrame, target: target, targetCell: box.cell)
+            ? HomingMotion.settle(from: pal.lastFrame, target: target, targetCell: box.cell, speed: speed)
             : HomingMotion.plan(agent: pal.agent, from: b.body.pos, fromCell: b.cfg.cell,
                                 target: target, targetCell: box.cell)
         pal.phase = .homing(motion, start: now, replans: 0)
@@ -446,6 +550,27 @@ final class DragOutDirector {
         pal.fx.removeAll()
         pal.starsOn = false
         pal.phase = .fading(start: now, from: max(0.01, CGFloat(pal.actor.layer.opacity)))
+    }
+
+    /// 朝岛用力甩出去也算放回去：松手速度够快，方向大致对着岛 —— 顺着甩的方向，离岛最近的那一点在岛附近
+    /// （离得越远，允许偏得越多）。
+    /// `from`、`v`：松手时手的位置和速度（舞台坐标）。
+    private func flungAtIsland(from p: CGPoint, v: CGVector, pal: FreePal, space: StageSpace) -> Bool {
+        let speed = hypot(v.dx, v.dy)
+        guard speed >= Self.flingMinSpeed else { return false }
+        let target = islandPoint(for: pal, space: space)
+        let to = CGVector(dx: target.x - p.x, dy: target.y - p.y)
+        let dist = hypot(to.dx, to.dy)
+        let along = (to.dx * v.dx + to.dy * v.dy) / speed
+        guard along > 0 else { return false }
+        let off = abs(to.dx * v.dy - to.dy * v.dx) / speed
+        return off <= max(120, dist * 0.45)
+    }
+
+    /// 正好放在它自己的位子上（岛上那只 / 面板里那一格，四周放宽一点）：第一趟没拖远也算放回去。
+    private func droppedOnOwnSpot(_ pal: FreePal, at: CGPoint) -> Bool {
+        guard let box = host?.dragOutHome(for: pal.key, agent: pal.agent) else { return false }
+        return box.rect.insetBy(dx: -24, dy: -24).contains(at)
     }
 
     /// 被甩出屏幕上沿后从哪里掉回来：岛上它的位置，没有就开孔正下方。
@@ -461,6 +586,11 @@ final class DragOutDirector {
         guard Settings.shared.mouseInteractionEnabled, case .live(var beh) = pal.phase else { return }
         let t: Double
         switch input { case let .down(_, tt), let .move(_, tt), let .up(_, tt): t = tt }
+        let wasHeld = beh.isHeld
+        defer {
+            // 在命中小窗上松的手：这里只记一笔，下一帧在 step 里和面板那条路一样判断「放回岛上 / 甩回去」
+            if wasHeld, case .live(let b) = pal.phase, !b.isHeld { pal.releasePending = true }
+        }
         for e in beh.input(input, now: t) {
             switch e {
             case .fx(let kind, let at): pal.fx.emit(kind, at: at, cell: beh.cfg.cell)
@@ -496,6 +626,15 @@ private final class FreePal {
     var starsOn = false
     let bornAt: Double
     var releasedAt: Double?
+    /// 拎着走时指针的轨迹（舞台坐标），松手时用它算手甩出去的速度（行为里的速度已经过缩放和一步物理）。
+    var trail: [(t: Double, p: CGPoint)] = []
+    /// 刚从岛上 / 面板里拎出来的第一趟，指针离开过「放回岛上」的范围没有。没离开过就松手不算放回去
+    /// （在展开的面板里往下拖一点就松手，是想拖出来，不是放回去），除非正好放在它自己的位子上。
+    var carryArmed = false
+    /// 最近一次被甩出去的时间：之后一小会儿里往上飞进岛的范围，也算甩回去了。
+    var thrownAt: Double?
+    /// 在命中小窗上松了手（松手不经过每帧的 tick），下一帧补做松手判断。
+    var releasePending = false
     var lastFrame: PalFrame
     /// 拎起来那一刻的格子大小（见 Member.cell），头 0.18 秒从它长到舞台大小。
     var startCell: CGFloat = DragOutDirector.tileCell

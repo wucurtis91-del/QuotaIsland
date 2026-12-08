@@ -19,13 +19,20 @@ struct HomingMotion {
     var fromRotation: CGFloat = 0
     var fromPivotTop = false
     var fromContent: PalContent? = nil
+    /// 是甩回去的：松手时的速度（pt/s），重算路线时沿用。
+    var flingSpeed: CGFloat? = nil
 
     /// 放回岛上：不爬不跳，从手里那一帧（带着晃的角度）减速滑进自己的位子，同时缩到岛上的大小、摆正。
     /// 离得越近越快（0.18–0.34 秒），手一松就像被轻轻放进去。
-    static func settle(from f: PalFrame, target: CGPoint, targetCell: CGFloat) -> HomingMotion {
+    /// `speed`：朝岛甩回去的，按甩的速度飞进去（起步就是那个速度，越近越慢），最长 0.55 秒。
+    static func settle(from f: PalFrame, target: CGPoint, targetCell: CGFloat, speed: CGFloat? = nil) -> HomingMotion {
         let dist = hypot(target.x - f.pos.x, target.y - f.pos.y)
-        var m = HomingMotion(agent: f.look.agent, kind: .settle, duration: min(0.34, max(0.18, Double(dist / 900))),
+        // 减速滑行（easeOut 是二次的）起步速度是平均速度的 2 倍：时长 = 2 × 距离 / 甩出速度，起步正好接上手里的速度
+        let duration = speed.map { min(0.55, max(0.2, Double(2 * dist / max($0, 1)))) }
+            ?? min(0.34, max(0.18, Double(dist / 900)))
+        var m = HomingMotion(agent: f.look.agent, kind: .settle, duration: duration,
                              from: f.pos, fromCell: f.cell, target: target, targetCell: targetCell, v0: .zero)
+        m.flingSpeed = speed
         m.fromRotation = f.rotation
         m.fromPivotTop = f.pivotTop
         m.fromContent = f.look.content
