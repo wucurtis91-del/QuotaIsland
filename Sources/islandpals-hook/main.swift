@@ -366,6 +366,38 @@ if isInteractive {
         exit(0)
     }
 
+    // Claude 的 AskUserQuestion 走 PermissionRequest 时，在岛上答了：按官方格式带回答案（allow + updatedInput，
+    // 原样带上 questions，answers 用题目原文做键、选项原文做值，多选给数组）。岛上看到的题目和选项是截短过的，这里对回原文。
+    if agent == "claude", event == "PermissionRequest", toolLower == "askuserquestion", action == "answer", let resp,
+       var input = rawToolInput, let qs = input["questions"] as? [[String: Any]] {
+        let picked = (resp["answers"] as? [String: Any]) ?? [:]
+        func original(_ label: String, in q: [String: Any]) -> String {
+            let opts = (q["options"] as? [[String: Any]]) ?? []
+            for o in opts { if let l = o["label"] as? String, l == label || oneLine(l, 64) == label { return l } }
+            return label
+        }
+        var answers: [String: Any] = [:]
+        for q in qs.prefix(4) {
+            guard let text = q["question"] as? String, !text.isEmpty,
+                  let v = picked[oneLine(text, 180)] ?? picked[text] else { continue }
+            if let arr = v as? [String] {
+                answers[text] = arr.map { original($0, in: q) }
+            } else if let one = v as? String {
+                answers[text] = original(one, in: q)
+            }
+        }
+        let typed = ((resp["answer"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if answers.isEmpty, !typed.isEmpty, let first = qs.first?["question"] as? String {
+            answers[first] = typed
+        }
+        if !answers.isEmpty {
+            input["answers"] = answers
+            emit(["hookSpecificOutput": ["hookEventName": "PermissionRequest",
+                                         "decision": ["behavior": "allow", "updatedInput": input]]])
+        }
+        exit(0)
+    }
+
     if event == "PermissionRequest", action == "allow" || action == "allowAlways" || action == "deny" {
         let allow = action != "deny"
         var decision: [String: Any] = ["behavior": allow ? "allow" : "deny"]

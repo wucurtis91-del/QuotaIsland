@@ -22,6 +22,15 @@ final class SessionStore: ObservableObject {
     /// 自你上次发消息以来已经报过完成的会话。系统再把它叫醒（后台通知、别的会话发来消息），回两句又停时不再报一次。
     private var celebratedAt: [String: Date] = [:]
     private var requestQueue: [PendingRequest] = []
+    /// 先收着不弹的请求：发来时那家 AI 自己的窗口就在最前面，它自己的对话框也开着，不用岛再弹一遍。
+    /// 你在那边答了，钩子断开，这里跟着删掉；你换到别的应用或别的桌面时还没答，就弹到岛上（见 wakeDormantRequests）。
+    /// 只收那家 AI 会同时显示自己对话框的请求（Claude 的 PermissionRequest）；会卡住它的钩子（PreToolUse）不能收着。
+    private var dormantRequests: [PendingRequest] = []
+    /// 自己换上来的卡片：前一张不是你在岛上处理掉的（在终端或 AI 自己的窗口里答了、会话往下走了），排队的这张自己顶上来。
+    /// 你可能还没看见它，全局快捷键要多等一会儿才算数（见 ApprovalCardBody.submitFromHotkey）。
+    private var unseenSwapIds: Set<String> = []
+    func arrivedUnseen(_ id: String) -> Bool { unseenSwapIds.contains(id) }
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var queue: [Burst] = []
     private var tickTimer: Timer?
     private var demoTimers: [Timer] = []
@@ -46,6 +55,36 @@ final class SessionStore: ObservableObject {
 
     init() {
         tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+        // 换应用、换桌面时看看收着的请求能不能弹了。换桌面时前台应用晚一点才更新，隔一下再看一次。
+        let wc = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(wc.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                 object: nil, queue: .main) { [weak self] _ in
+            self?.wakeDormantRequests()
+        })
+        workspaceObservers.append(wc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                                 object: nil, queue: .main) { [weak self] _ in
+            self?.wakeDormantRequests()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self?.wakeDormantRequests() }
+        })
+    }
+
+    deinit {
+        workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+    }
+
+    /// 收着的请求里，那家 AI 已经不在最前面的（你换了应用或桌面），弹到岛上。
+    private func wakeDormantRequests() {
+        guard !dormantRequests.isEmpty else { return }
+        var still: [PendingRequest] = []
+        for req in dormantRequests {
+            let s = sessions.first(where: { $0.key == req.sessionKey }) ?? req.session
+            if settings.autoQuickReply, settings.isEnabled(req.agent), SessionJumper.isAgentFrontmost(req.agent, session: s) {
+                still.append(req)
+            } else {
+                enqueueRequest(req)
+            }
+        }
+        dormantRequests = still
     }
 
     var visibleSessions: [PalSession] {
@@ -251,14 +290,17 @@ final class SessionStore: ObservableObject {
     /// 等着回答的钩子不在了（那家 AI 在终端或它自己的窗口里处理掉了，或超时）：把对应的卡片收起来，不发任何东西。
     /// - Parameter hungUp: true 表示钩子进程没了（那家 AI 在终端或自己的窗口里处理掉了）；false 表示等太久超时（它自己的对话框还开着）。
     func requestExpired(_ id: String, hungUp: Bool = true) {
-        let req = pendingRequest?.id == id ? pendingRequest : requestQueue.first { $0.id == id }
+        let dormant = dormantRequests.first { $0.id == id }
+        dormantRequests.removeAll { $0.id == id }
+        let req = dormant ?? (pendingRequest?.id == id ? pendingRequest : requestQueue.first { $0.id == id })
         if pendingRequest?.id == id {
-            advancePendingRequest()
+            advancePendingRequest(byUser: false)
         } else {
             requestQueue.removeAll { $0.id == id }
         }
         // 已经在别处处理掉了：这个会话不再「等你」（除非它还有别的请求在排队）
-        if hungUp, let key = req?.sessionKey, pendingRequest?.sessionKey != key, !requestQueue.contains(where: { $0.sessionKey == key }) {
+        if hungUp, let key = req?.sessionKey, pendingRequest?.sessionKey != key, !requestQueue.contains(where: { $0.sessionKey == key }),
+           !dormantRequests.contains(where: { $0.sessionKey == key }) {
             update(key) {
                 guard $0.waiting else { return }
                 $0.waiting = false
@@ -294,13 +336,16 @@ final class SessionStore: ObservableObject {
 
     private func resolvePermissionHandledElsewhere(_ key: String) {
         // 子代理的请求不跟着主线程走：主线程回合结束了，后台子代理可能还在等你批准
+        // 问题卡片也算：Claude 的 AskUserQuestion 走 PermissionRequest 时，你在它自己的窗口里答了，会话就接着往下走。
         func mine(_ r: PendingRequest) -> Bool {
-            r.sessionKey == key && r.kind == .permission && r.canReplyDirectly && (r.subagentId ?? "").isEmpty
+            r.sessionKey == key && (r.kind == .permission || r.kind == .question) && r.canReplyDirectly && (r.subagentId ?? "").isEmpty
         }
         for r in requestQueue where mine(r) { reply(r.id, ["action": "passthrough"]) }
         requestQueue.removeAll { mine($0) }
+        for r in dormantRequests where mine(r) { reply(r.id, ["action": "passthrough"]) }
+        dormantRequests.removeAll { mine($0) }
         if let req = pendingRequest, mine(req) {
-            dismissPendingRequest(passthrough: true)
+            dismissPendingRequest(passthrough: true, byUser: false)
         }
     }
 
@@ -333,19 +378,23 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    func dismissPendingRequest(passthrough: Bool = true) {
+    /// - Parameter byUser: 是你在岛上关掉的（点了关闭、跳回原会话）。false 表示别处处理掉了，排队的下一张算「自己换上来的」。
+    func dismissPendingRequest(passthrough: Bool = true, byUser: Bool = true) {
         guard let req = pendingRequest else { return }
         if passthrough && req.canReplyDirectly {
             reply(req.id, ["action": "passthrough"])
         }
-        advancePendingRequest()
+        advancePendingRequest(byUser: byUser)
     }
 
-    private func advancePendingRequest() {
+    private func advancePendingRequest(byUser: Bool = true) {
+        if let old = pendingRequest { unseenSwapIds.remove(old.id) }
         if requestQueue.isEmpty {
             pendingRequest = nil
         } else {
-            pendingRequest = requestQueue.removeFirst()
+            let next = requestQueue.removeFirst()
+            if !byUser { unseenSwapIds.insert(next.id) }
+            pendingRequest = next
         }
     }
 
@@ -503,14 +552,18 @@ final class SessionStore: ObservableObject {
             touch(key)
         case "PermissionRequest", "Elicitation":
             let sess = ensure(key, agent, sid, e)
-            let reqKind: PendingRequestKind = event == "Elicitation" ? .elicitation : .permission
+            // Claude 的 AskUserQuestion 也会走 PermissionRequest（PreToolUse 那一下交回给它之后）：在岛上按问题卡片显示，不当成批准。
+            let isQuestion = event == "PermissionRequest" && (tool ?? "").lowercased() == "askuserquestion"
+            let reqKind: PendingRequestKind = event == "Elicitation" ? .elicitation : (isQuestion ? .question : .permission)
             let reason = (e["question"] as? String)
                 ?? (event == "Elicitation"
                     ? L("有个问题要你回答", "Needs your input")
                     : L("要你批准\(tool.map { "：" + $0 } ?? "一个操作")", "Approval needed\(tool.map { ": " + $0 } ?? "")"))
             setWaiting(key, agent, reason: reason, suppressBurst: expectReply)
             if expectReply, let reqId {
-                maybePopupQuickReply(reqId: reqId, session: sess, kind: reqKind, event: e)
+                // Claude 显示自己的批准 / 提问框时钩子是同时跑的（你在它那边答了，它就把钩子断开），所以可以先收着。
+                maybePopupQuickReply(reqId: reqId, session: sess, kind: reqKind, event: e,
+                                     holdWhileFrontmost: agent == .claude && event == "PermissionRequest")
             }
         case "Notification":
             let nt = (e["ntype"] as? String ?? "").lowercased()
@@ -549,15 +602,19 @@ final class SessionStore: ObservableObject {
     }
 
     /// 弹出岛上的卡片；返回 false 表示没弹（岛上批准关着、或者你正看着那个 AI 软件），已经交回给它自己处理。
+    /// - Parameter holdWhileFrontmost: 你正看着那个 AI 软件时先收着不弹，换走了还没答再弹（见 dormantRequests）。
+    ///   只给那家 AI 会同时显示自己对话框的钩子用；会卡住它的钩子收着，它自己的窗口里就看不到问题了。
     @discardableResult
     private func maybePopupQuickReply(reqId: String, session: PalSession, kind: PendingRequestKind, event e: [String: Any],
-                                      onAllowKind: String? = nil) -> Bool {
+                                      onAllowKind: String? = nil, holdWhileFrontmost: Bool = false) -> Bool {
         guard settings.autoQuickReply, settings.isEnabled(session.agent) else {
             reply(reqId, ["action": "passthrough"])
             return false
         }
-        // 如果用户正在盯着这个 AI 软件本身（它在最前台），直接让原软件处理，不弹重弹窗打扰
-        if SessionJumper.isAgentFrontmost(session.agent, session: session) {
+        // 你正看着这个 AI 软件（它在最前台）：问题就在眼前，不弹卡片打扰。
+        // 能收着的先收着，你换到别的应用或桌面时还没答，再弹到岛上；不能收着的直接交回给它。
+        let agentFrontmost = SessionJumper.isAgentFrontmost(session.agent, session: session)
+        if agentFrontmost && !holdWhileFrontmost {
             reply(reqId, ["action": "passthrough"])
             return false
         }
@@ -624,7 +681,11 @@ final class SessionStore: ObservableObject {
             subagentId: (e["subagentId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             onAllowKind: onAllowKind
         )
-        enqueueRequest(req)
+        if agentFrontmost {
+            dormantRequests.append(req)
+        } else {
+            enqueueRequest(req)
+        }
         return true
     }
 
@@ -865,8 +926,10 @@ final class SessionStore: ObservableObject {
     private func remove(_ key: String) {
         sessions.removeAll { $0.key == key }
         pops.removeAll { $0.sessionKey == key }
-        if pendingRequest?.sessionKey == key { dismissPendingRequest(passthrough: true) }
+        if pendingRequest?.sessionKey == key { dismissPendingRequest(passthrough: true, byUser: false) }
         requestQueue.removeAll { $0.sessionKey == key }
+        for r in dormantRequests where r.sessionKey == key { reply(r.id, ["action": "passthrough"]) }
+        dormantRequests.removeAll { $0.sessionKey == key }
     }
 
     private func pop(_ key: String, _ kind: PopKind) {
@@ -919,8 +982,11 @@ final class SessionStore: ObservableObject {
         demoTimers.removeAll()
         if let req = pendingRequest, req.canReplyDirectly { reply(req.id, ["action": "passthrough"]) }
         for r in requestQueue where r.canReplyDirectly { reply(r.id, ["action": "passthrough"]) }
+        for r in dormantRequests where r.canReplyDirectly { reply(r.id, ["action": "passthrough"]) }
         pendingRequest = nil
         requestQueue.removeAll()
+        dormantRequests.removeAll()
+        unseenSwapIds.removeAll()
         jumpSeq += 1
         SessionJumper.cancelVerification()
         clearJumpNotice()

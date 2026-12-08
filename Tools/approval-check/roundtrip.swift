@@ -102,6 +102,57 @@ DispatchQueue.global().async {
     t = roundTrip(claudeArgs, claudePR, reply: ["action": "passthrough"])
     check(t.out.isEmpty, "Claude 放行 → 不打印，交回它自己的对话框")
 
+    // Claude：AskUserQuestion 走 PermissionRequest，在岛上答了 → allow + updatedInput（原样带 questions，answers 用原文）
+    let longLabel = "选这个：" + String(repeating: "很长的选项说明", count: 12)
+    let askInput: [String: Any] = ["questions": [
+        ["question": "用哪套快捷键？", "header": "快捷键", "multiSelect": false,
+         "options": [["label": "⌥⌘↩ / ⌥⌘−", "description": "不抢别的应用"], ["label": longLabel]]],
+        ["question": "顺便改哪些？", "header": "范围", "multiSelect": true,
+         "options": [["label": "README"], ["label": "发布说明"], ["label": "海报"]]],
+    ]]
+    let askPR: [String: Any] = ["session_id": "rt-claude", "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion",
+                                "tool_input": askInput, "cwd": "/tmp/proj"]
+    do {
+        let r = startHook(claudeArgs, askPR)
+        let e = nextEvent()
+        let qs = e?["questions"] as? [[String: Any]]
+        check(qs?.count == 2, "Claude 提问（PermissionRequest）：App 收到两道题")
+        // 岛上回的是它看到的（截短过的）题目和选项
+        let shownQ1 = qs?.first?["question"] as? String ?? ""
+        let shownLong = ((qs?.first?["options"] as? [[String: Any]])?.last?["label"] as? String) ?? ""
+        check(shownLong != longLabel, "Claude 提问：太长的选项在岛上是截短的")
+        let shownQ2 = qs?.last?["question"] as? String ?? ""
+        if let id = e?["requestId"] as? String {
+            let reply: [String: Any] = ["action": "answer", "answer": "x",
+                                        "answers": [shownQ1: shownLong, shownQ2: ["README", "海报"]]]
+            let sem = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async { _ = server.sendReply(requestId: id, payload: reply); sem.signal() }
+            sem.wait()
+        }
+        let out = finish(r)
+        let d = decision(out)
+        let upd = d?["updatedInput"] as? [String: Any]
+        let answers = upd?["answers"] as? [String: Any]
+        check(d?["behavior"] as? String == "allow", "Claude 提问答了 → behavior allow")
+        check((upd?["questions"] as? [Any])?.count == 2, "Claude 提问答了 → 原样带回 questions")
+        check(answers?["用哪套快捷键？"] as? String == longLabel, "Claude 提问答了 → 截短的选项对回原文")
+        check(answers?["顺便改哪些？"] as? [String] == ["README", "海报"], "Claude 提问答了 → 多选给数组")
+    }
+    // 只打了字、没有逐题的答案 → 算第一题的答案
+    do {
+        let r = startHook(claudeArgs, askPR)
+        if let id = nextEvent()?["requestId"] as? String {
+            let sem = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async { _ = server.sendReply(requestId: id, payload: ["action": "answer", "answer": "都不要，先发布"]); sem.signal() }
+            sem.wait()
+        }
+        let upd = decision(finish(r))?["updatedInput"] as? [String: Any]
+        check((upd?["answers"] as? [String: Any])?["用哪套快捷键？"] as? String == "都不要，先发布", "Claude 提问只打了字 → 当第一题的答案")
+    }
+    // 放行 → 不打印，交回它自己的提问框
+    t = roundTrip(claudeArgs, askPR, reply: ["action": "passthrough"])
+    check(t.out.isEmpty, "Claude 提问放行 → 不打印")
+
     // Codex：只能 behavior + message
     let codexPR: [String: Any] = ["session_id": "rt-codex", "hook_event_name": "PermissionRequest", "tool_name": "shell",
                                   "tool_input": ["command": ["bash", "-lc", "swift build"], "workdir": "/tmp/p"], "cwd": "/tmp/p",
