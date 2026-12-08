@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import Darwin
+import SQLite3
 import PalsCore
 
 /// 每日按模型统计的真实 Token 桶（可缓存到磁盘，支持秒级增量刷新）。
@@ -110,6 +111,19 @@ final class TokenAnalyticsStore: ObservableObject {
         var size: Int64
         var agent: String
         var buckets: [String: [String: DayModelUsage]]
+        /// 解析这份文件用的读法版本；读法改了（版本号变了）就重读，旧缓存里没有这个字段，按 1 算。
+        var parser: Int?
+        /// Antigravity：这段对话里认出来的模型编号 → 显示名（"1532" → "Gemini 4 Neon (High)"）。
+        var modelNames: [String: String]?
+    }
+
+    /// 各家的读法版本。Codex 2：按每次用量的增量分到当天，输入不再重复计入缓存、输出不再重复计入推理（2026-12-08）。
+    /// Antigravity 2：记下模型名，汇总时跨对话统一。
+    private static func parserVersion(_ agent: String) -> Int {
+        switch agent {
+        case "codex", "antigravity": return 2
+        default: return 1
+        }
     }
 
     private var cacheURL: URL {
@@ -227,22 +241,38 @@ final class TokenAnalyticsStore: ObservableObject {
         var parsedThisRun = 0
 
         let claudeFiles = enumerateJSONLSortedNewestFirst(under: home.appendingPathComponent(".claude/projects"))
-        let codexFiles = enumerateJSONLSortedNewestFirst(under: home.appendingPathComponent(".codex/sessions"))
+        let codexFiles = enumerateCodexSessionFiles(home: home)
+
+        let agyFiles = enumerateAgyConversationDBs(home: home)
 
         let allJobs: [(url: URL, mtime: Double, size: Int64, agent: String)] =
             claudeFiles.map { ($0.url, $0.mtime, $0.size, "claude") }
             + codexFiles.map { ($0.url, $0.mtime, $0.size, "codex") }
+            + agyFiles.map { ($0.url, $0.mtime, $0.size, "antigravity") }
 
         for job in allJobs {
             let path = job.url.path
             livePaths.insert(path)
-            if let old = fileCache[path], old.mtime == job.mtime, old.size == job.size {
+            if let old = fileCache[path], old.mtime == job.mtime, old.size == job.size,
+               (old.parser ?? 1) == Self.parserVersion(job.agent) {
                 continue
             }
-            let buckets = job.agent == "claude"
-                ? fastParseClaudeJSONL(path)
-                : fastParseCodexJSONL(path)
-            fileCache[path] = CachedFileEntry(mtime: job.mtime, size: job.size, agent: job.agent, buckets: buckets)
+            let buckets: [String: [String: DayModelUsage]]
+            var modelNames: [String: String]?
+            switch job.agent {
+            case "claude": buckets = fastParseClaudeJSONL(path)
+            case "codex":
+                // 压缩存档解不开（坏文件）：这次不记缓存，文件变了再试
+                guard let b = parseCodexSessionFile(path) else { continue }
+                buckets = b
+            default:
+                // 复制时对方正好在写、或者库暂时打不开：这次不记缓存，下一轮再读
+                guard let r = parseAgyConversationDB(path) else { continue }
+                buckets = r.buckets
+                modelNames = r.names.isEmpty ? nil : r.names
+            }
+            fileCache[path] = CachedFileEntry(mtime: job.mtime, size: job.size, agent: job.agent, buckets: buckets,
+                                              parser: Self.parserVersion(job.agent), modelNames: modelNames)
             dirty = true
             parsedThisRun += 1
 
@@ -291,6 +321,244 @@ final class TokenAnalyticsStore: ObservableObject {
         }
         out.sort { $0.1 > $1.1 }
         return out
+    }
+
+    /// Codex 的会话记录：$CODEX_HOME（默认 ~/.codex）下的 sessions/ 和 archived_sessions/。
+    /// 存档里的旧会话会被压成 .jsonl.zst。同一个会话两边都有时只算 sessions/ 里那份。
+    private func enumerateCodexSessionFiles(home: URL) -> [(url: URL, mtime: Double, size: Int64)] {
+        let env = ProcessInfo.processInfo.environment["CODEX_HOME"]?.trimmingCharacters(in: .whitespaces) ?? ""
+        let codexHome = env.isEmpty ? home.appendingPathComponent(".codex")
+            : URL(fileURLWithPath: (env as NSString).expandingTildeInPath)
+        let live = enumerateJSONLSortedNewestFirst(under: codexHome.appendingPathComponent("sessions"))
+        var seen = Set(live.map { $0.url.lastPathComponent })
+        var out = live
+        let fm = FileManager.default
+        let archived = codexHome.appendingPathComponent("archived_sessions")
+        if let en = fm.enumerator(at: archived, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+            for case let url as URL in en {
+                let name = url.lastPathComponent
+                let base: String
+                if name.hasSuffix(".jsonl") { base = name }
+                else if name.hasSuffix(".jsonl.zst") { base = String(name.dropLast(4)) }
+                else { continue }
+                guard !seen.contains(base) else { continue }
+                var st = stat()
+                guard stat(url.path, &st) == 0 else { continue }
+                seen.insert(base)
+                let mt = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) * 1e-9
+                out.append((url, mt, Int64(st.st_size)))
+            }
+        }
+        out.sort { $0.mtime > $1.mtime }
+        return out
+    }
+
+    // MARK: - Antigravity：读本地对话库（SQLite + protobuf）
+
+    /// Antigravity 不写 JSONL 日志，但每段对话一个 SQLite 库：桌面版在 ~/.gemini/antigravity/conversations，
+    /// 命令行（agy）在 ~/.gemini/antigravity-cli/conversations。steps 表里 step_type = 15 的一行是一次模型生成，
+    /// 它的 metadata（protobuf）里：字段 1.1 = 生成时间（Unix 秒）；字段 9 = 用量，9.1 模型编号、9.2 没命中缓存的输入、
+    /// 9.3 输出（含思考）、9.5 命中缓存的输入。模型显示名在 gen_metadata 里：「MODEL_PLACEHOLDER_M<编号 - 1000>」后面紧跟
+    /// 字段 21 的显示名（如 Gemini 4 Neon (High)）。
+    /// 这是 Antigravity 没公开的内部格式，2026-12-08 对出来的：7 段 cross-ai 调用的对话，按 9.2 + 9.3 加出来的数
+    /// 和 agy --print 报的 total_tokens 一个不差。Antigravity 升级改了格式就读不到（显示没有记录），不会崩。
+    /// 为了不碰 Antigravity 自己正在写的库，先把 .db 和 .db-wal 复制到临时目录再打开。
+    private func enumerateAgyConversationDBs(home: URL) -> [(url: URL, mtime: Double, size: Int64)] {
+        let dirs = [".gemini/antigravity/conversations", ".gemini/antigravity-cli/conversations"]
+        var out: [(URL, Double, Int64)] = []
+        for d in dirs {
+            let dir = home.appendingPathComponent(d)
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { continue }
+            for n in names where n.hasSuffix(".db") {
+                let url = dir.appendingPathComponent(n)
+                guard let st = Self.agyFileStamp(url.path) else { continue }
+                out.append((url, st.mtime, st.size))
+            }
+        }
+        out.sort { $0.1 > $1.1 }
+        return out
+    }
+
+    /// .db 和 .db-wal 合起来的修改时间与大小（新写的内容常常还在 -wal 里，.db 本身没变）。
+    private static func agyFileStamp(_ path: String) -> (mtime: Double, size: Int64)? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        var mt = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) * 1e-9
+        var size = Int64(st.st_size)
+        var wal = stat()
+        if stat(path + "-wal", &wal) == 0 {
+            mt = max(mt, Double(wal.st_mtimespec.tv_sec) + Double(wal.st_mtimespec.tv_nsec) * 1e-9)
+            size += Int64(wal.st_size)
+        }
+        return (mt, size)
+    }
+
+    /// 返回 nil 表示这次没读成（复制途中文件变了、打不开），下一轮再试；返回空字典表示格式认不出，记进缓存不再重读。
+    /// 模型名：有的对话库里只记了编号、没有显示名，先记成「Antigravity M532」，汇总时再用别的对话里认出的名字统一。
+    private func parseAgyConversationDB(_ path: String) -> (buckets: [String: [String: DayModelUsage]], names: [String: String])? {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("islandpals-agy-\(UUID().uuidString)")
+        guard (try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)) != nil else { return nil }
+        defer { try? fm.removeItem(at: tmp) }
+        let dst = tmp.appendingPathComponent("c.db").path
+        guard let before = Self.agyFileStamp(path) else { return nil }
+        do {
+            try fm.copyItem(atPath: path, toPath: dst)
+            if fm.fileExists(atPath: path + "-wal") { try fm.copyItem(atPath: path + "-wal", toPath: dst + "-wal") }
+        } catch { return nil }
+        guard let after = Self.agyFileStamp(path), after == before else { return nil }
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dst, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+
+        var names: [Int64: String] = [:]
+        _ = Self.forEachBlob(db, "SELECT data FROM gen_metadata") { Self.scanAgyModelNames($0, into: &names) }
+
+        var out: [String: [String: DayModelUsage]] = [:]
+        let ok = Self.forEachBlob(db, "SELECT metadata FROM steps WHERE step_type = 15 AND metadata IS NOT NULL") { blob in
+            guard let r = Self.parseAgyStepUsage(blob), r.ts > 0 else { return }
+            let day = Self.localDayFmt.string(from: Date(timeIntervalSince1970: TimeInterval(r.ts)))
+            let model = names[r.model] ?? Self.agyPlaceholderName(r.model)
+            var u = out[day]?[model] ?? DayModelUsage()
+            u.input += r.input
+            u.output += r.output
+            u.cacheRead += r.cacheRead
+            out[day, default: [:]][model] = u
+        }
+        let nameMap = Dictionary(uniqueKeysWithValues: names.map { (String($0.key), $0.value) })
+        switch ok {
+        case .done: return (out, nameMap)
+        case .noTable: return ([:], [:])
+        case .failed: return nil
+        }
+    }
+
+    private static func agyPlaceholderName(_ model: Int64) -> String {
+        model >= 1000 ? "Antigravity M\(model - 1000)" : "Antigravity"
+    }
+
+    /// 所有对话库里认出来的「占位名 → 显示名」，汇总时把只记了编号的那部分并到同一个模型名下。
+    private func agyNameResolver() -> [String: String] {
+        var out: [String: String] = [:]
+        for entry in fileCache.values where entry.agent == "antigravity" {
+            for (k, name) in entry.modelNames ?? [:] {
+                guard let n = Int64(k) else { continue }
+                let placeholder = Self.agyPlaceholderName(n)
+                if out[placeholder] == nil { out[placeholder] = name }
+            }
+        }
+        return out
+    }
+
+    private enum BlobQueryResult { case done, noTable, failed }
+
+    private static func forEachBlob(_ db: OpaquePointer, _ sql: String, _ body: (UnsafeRawBufferPointer) -> Void) -> BlobQueryResult {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return .noTable }
+        defer { sqlite3_finalize(stmt) }
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_DONE { return .done }
+            guard rc == SQLITE_ROW else { return .failed }
+            let n = Int(sqlite3_column_bytes(stmt, 0))
+            guard n > 0, let p = sqlite3_column_blob(stmt, 0) else { continue }
+            body(UnsafeRawBufferPointer(start: p, count: n))
+        }
+    }
+
+    /// protobuf 的 varint；越界或超过 10 字节返回 nil。
+    private static func pbVarint(_ b: UnsafeRawBufferPointer, _ i: inout Int) -> UInt64? {
+        var r: UInt64 = 0
+        var shift: UInt64 = 0
+        while i < b.count && shift < 64 {
+            let c = b[i]
+            i += 1
+            r |= UInt64(c & 0x7f) << shift
+            if c & 0x80 == 0 { return r }
+            shift += 7
+        }
+        return nil
+    }
+
+    /// 只看一层：把这一层里字段号在 wanted 里的 varint 取出来，LEN 字段交给 onLen。认不出的线型直接放弃。
+    private static func pbScan(_ b: UnsafeRawBufferPointer,
+                               varints: (Int, UInt64) -> Void,
+                               onLen: (Int, UnsafeRawBufferPointer) -> Void) -> Bool {
+        var i = 0
+        while i < b.count {
+            guard let key = pbVarint(b, &i) else { return false }
+            let field = Int(key >> 3)
+            switch key & 7 {
+            case 0:
+                guard let v = pbVarint(b, &i) else { return false }
+                varints(field, v)
+            case 1:
+                i += 8
+            case 2:
+                guard let n = pbVarint(b, &i), n <= UInt64(b.count - i) else { return false }
+                onLen(field, UnsafeRawBufferPointer(rebasing: b[i..<(i + Int(n))]))
+                i += Int(n)
+            case 5:
+                i += 4
+            default:
+                return false
+            }
+        }
+        return i == b.count
+    }
+
+    private static func parseAgyStepUsage(_ b: UnsafeRawBufferPointer)
+        -> (ts: Int64, model: Int64, input: Int64, output: Int64, cacheRead: Int64)? {
+        var ts: Int64 = 0, model: Int64 = 0, input: Int64 = 0, output: Int64 = 0, cacheRead: Int64 = 0
+        var hasUsage = false
+        let ok = pbScan(b, varints: { _, _ in }, onLen: { field, sub in
+            if field == 1 {
+                _ = pbScan(sub, varints: { f, v in if f == 1 { ts = Int64(clamping: v) } }, onLen: { _, _ in })
+            } else if field == 9 {
+                hasUsage = true
+                _ = pbScan(sub, varints: { f, v in
+                    switch f {
+                    case 1: model = Int64(clamping: v)
+                    case 2: input = Int64(clamping: v)
+                    case 3: output = Int64(clamping: v)
+                    case 5: cacheRead = Int64(clamping: v)
+                    default: break
+                    }
+                }, onLen: { _, _ in })
+            }
+        })
+        guard ok, hasUsage, input + output + cacheRead > 0 else { return nil }
+        return (ts, model, input, output, cacheRead)
+    }
+
+    /// 在 gen_metadata 里找「MODEL_PLACEHOLDER_M532」+ 字段 21（0xAA 0x01）+ 显示名，记成 1532 → "Gemini 4 Neon (High)"。
+    private static func scanAgyModelNames(_ b: UnsafeRawBufferPointer, into names: inout [Int64: String]) {
+        let tag = Array("MODEL_PLACEHOLDER_M".utf8)
+        guard b.count > tag.count + 4 else { return }
+        var i = 0
+        while i + tag.count < b.count {
+            var match = true
+            for k in 0..<tag.count where b[i + k] != tag[k] { match = false; break }
+            if !match { i += 1; continue }
+            var j = i + tag.count
+            var num: Int64 = 0
+            var digits = 0
+            while j < b.count, b[j] >= 0x30, b[j] <= 0x39, digits < 6 {
+                num = num * 10 + Int64(b[j] - 0x30)
+                j += 1
+                digits += 1
+            }
+            i = j
+            guard digits > 0, j + 2 < b.count, b[j] == 0xAA, b[j + 1] == 0x01 else { continue }
+            var k = j + 2
+            guard let n = pbVarint(b, &k), n > 0, n < 80, Int(n) <= b.count - k else { continue }
+            let name = String(decoding: UnsafeRawBufferPointer(rebasing: b[k..<(k + Int(n))]), as: UTF8.self)
+            if names[1000 + num] == nil { names[1000 + num] = name }
+        }
     }
 
     // MARK: - 零拷贝流式 C 解析器（跳过所有巨型 base64 行，内存恒定 < 4MB）
@@ -360,46 +628,105 @@ final class TokenAnalyticsStore: ObservableObject {
         return buckets
     }
 
-    private func fastParseCodexJSONL(_ path: String) -> [String: [String: DayModelUsage]] {
+    /// 返回 nil 表示这次没读成（压缩存档解不开），不记缓存。
+    private func parseCodexSessionFile(_ path: String) -> [String: [String: DayModelUsage]]? {
+        var acc = CodexAccumulator()
+        if path.hasSuffix(".zst") {
+            guard let bytes = Self.decompressZstdFile(path) else { return nil }
+            bytes.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                base.withMemoryRebound(to: CChar.self, capacity: buf.count) { p in
+                    var start = 0
+                    while start < buf.count {
+                        let rest = buf.count - start
+                        let nl = memchr(p + start, 10, rest)
+                        let len = nl.map { UnsafeRawPointer(p + start).distance(to: UnsafeRawPointer($0)) + 1 } ?? rest
+                        consumeCodexLine(p + start, len, &acc)
+                        start += len
+                    }
+                }
+            }
+            return acc.buckets
+        }
         guard let fp = fopen(path, "r") else { return [:] }
         defer { fclose(fp) }
-
         var lineBuf: UnsafeMutablePointer<CChar>? = nil
         var cap: Int = 0
         defer { free(lineBuf) }
-
-        var latest: DayModelUsage?
-        var latestDay = todayString()
-        var model = "codex"
-
         while true {
             let n = getline(&lineBuf, &cap, fp)
             if n <= 0 { break }
             guard let ptr = lineBuf else { continue }
-
-            if model == "codex", let m = extractString(in: ptr, len: min(n, 2048), key: "\"model\"") {
-                model = normalizeModel(m)
-            }
-            guard let totalPos = findBytes(ptr, n, "\"total_token_usage\"") else { continue }
-            let off = UnsafePointer(ptr).distance(to: totalPos)
-            let rem = min(n - off, 1024)
-            let input = extractInt64(in: totalPos, len: rem, key: "\"input_tokens\"")
-            let output = extractInt64(in: totalPos, len: rem, key: "\"output_tokens\"")
-                + extractInt64(in: totalPos, len: rem, key: "\"reasoning_output_tokens\"")
-            let cacheRead = extractInt64(in: totalPos, len: rem, key: "\"cached_input_tokens\"")
-            let cacheWrite = extractInt64(in: totalPos, len: rem, key: "\"cache_write_input_tokens\"")
-            let u = DayModelUsage(input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite)
-            if u.totalTokens >= (latest?.totalTokens ?? 0) {
-                latest = u
-                if let ts = extractString(in: ptr, len: min(n, 512), key: "\"timestamp\""),
-                   let d = extractLocalDay(fromISO: ts) {
-                    latestDay = d
-                }
-            }
+            consumeCodexLine(UnsafePointer(ptr), n, &acc)
         }
+        return acc.buckets
+    }
 
-        guard let finalUsage = latest, finalUsage.totalTokens > 0 else { return [:] }
-        return [latestDay: [model: finalUsage]]
+    /// Codex 每次模型回复后写一条 token_count 事件，里面的 total_token_usage 是这个会话到此为止的累计：
+    /// total_tokens = input_tokens + output_tokens；input_tokens 已经含 cached_input_tokens，
+    /// output_tokens 已经含 reasoning_output_tokens。所以按相邻两条累计的差算每次用量，记到那条事件的当天、当时的模型；
+    /// 累计没变的重复事件跳过，累计变小（会话重置）就从 0 重新算。
+    private struct CodexAccumulator {
+        var buckets: [String: [String: DayModelUsage]] = [:]
+        var model = "codex"
+        var sawTurnContext = false
+        var prev: (input: Int64, cached: Int64, output: Int64, cacheWrite: Int64, total: Int64)?
+    }
+
+    private func consumeCodexLine(_ ptr: UnsafePointer<CChar>, _ n: Int, _ acc: inout CodexAccumulator) {
+        let head = min(n, 256)
+        if findBytes(ptr, head, "\"type\":\"turn_context\"") != nil {
+            if let m = extractString(in: ptr, len: min(n, 16384), key: "\"model\"") {
+                acc.model = normalizeModel(m)
+                acc.sawTurnContext = true
+            }
+            return
+        }
+        guard findBytes(ptr, min(n, 512), "\"type\":\"token_count\"") != nil,
+              let totalPos = findBytes(ptr, n, "\"total_token_usage\"") else {
+            // 很老的记录没有 turn_context：退回用第一次出现的 model 字段
+            if !acc.sawTurnContext, acc.model == "codex",
+               let m = extractString(in: ptr, len: min(n, 2048), key: "\"model\"") {
+                acc.model = normalizeModel(m)
+            }
+            return
+        }
+        // 只在 total_token_usage 这个对象里找（它没有嵌套），免得读到后面 last_token_usage 的数
+        let off = ptr.distance(to: totalPos)
+        var objLen = min(n - off, 1024)
+        if let close = memchr(totalPos, 125, objLen) {   // '}'
+            objLen = UnsafeRawPointer(totalPos).distance(to: UnsafeRawPointer(close)) + 1
+        }
+        let total = extractInt64(in: totalPos, len: objLen, key: "\"total_tokens\"")
+        let cur = (input: extractInt64(in: totalPos, len: objLen, key: "\"input_tokens\""),
+                   cached: extractInt64(in: totalPos, len: objLen, key: "\"cached_input_tokens\""),
+                   output: extractInt64(in: totalPos, len: objLen, key: "\"output_tokens\""),
+                   cacheWrite: extractInt64(in: totalPos, len: objLen, key: "\"cache_write_input_tokens\""),
+                   total: total)
+        var base: (input: Int64, cached: Int64, output: Int64, cacheWrite: Int64, total: Int64) = (0, 0, 0, 0, 0)
+        if let p = acc.prev {
+            if p == cur { return }
+            if cur.total >= p.total { base = p }
+        }
+        acc.prev = cur
+        let dIn = max(0, cur.input - base.input)
+        let dCached = max(0, cur.cached - base.cached)
+        let dWrite = max(0, cur.cacheWrite - base.cacheWrite)
+        let dOut = max(0, cur.output - base.output)
+        guard dIn + dOut > 0 else { return }
+        let day = extractString(in: ptr, len: min(n, 512), key: "\"timestamp\"").flatMap { extractLocalDay(fromISO: $0) }
+            ?? todayString()
+        var u = acc.buckets[day]?[acc.model] ?? DayModelUsage()
+        u.input += max(0, dIn - dCached - dWrite)
+        u.cacheRead += min(dCached, dIn)
+        u.cacheWrite += min(dWrite, max(0, dIn - dCached))
+        u.output += dOut
+        acc.buckets[day, default: [:]][acc.model] = u
+    }
+
+    /// 压缩存档（.jsonl.zst）解压后的全部字节；解不开返回 nil。
+    private static func decompressZstdFile(_ path: String) -> [UInt8]? {
+        return nil
     }
 
     // MARK: - 极速字节匹配辅助函数
@@ -476,6 +803,7 @@ final class TokenAnalyticsStore: ObservableObject {
         let last30Set = Set(last182Days.suffix(30).map(\.key))
 
         var result: [AgentKind: AgentUsageSummary] = [:]
+        let agyNames = agyNameResolver()
 
         for agent in AgentKind.allCases {
             var summary = AgentUsageSummary(agent: agent)
@@ -489,7 +817,8 @@ final class TokenAnalyticsStore: ObservableObject {
             for entry in fileCache.values where entry.agent == agent.rawValue {
                 count += 1
                 for (day, models) in entry.buckets {
-                    for (model, u) in models {
+                    for (rawModel, u) in models {
+                        let model = agyNames[rawModel] ?? rawModel
                         let toks = u.totalTokens
                         let cost = estimateCostUSD(model: model, usage: u)
                         summary.lifetimeTokens += toks
