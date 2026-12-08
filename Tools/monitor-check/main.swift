@@ -393,11 +393,14 @@ do {
     check(fin.wait(timeout: .now() + 5) == .success && fetchCalls == 5, "K: 发出第 5 次（连不上）")
     q.sync { _ = src.read(now: tDown.addingTimeInterval(5 * 60)) }
     check(fetchCalls == 5 && (src.lastProblem ?? "").contains("连不上"), "K: 连不上后 10 分钟内不再问")
-    // 令牌过期：不发请求，不续期
+    // 令牌过期：请 claude 续；没续成就不发请求
     nextStatus = 200; nextCreds = .expired
+    var srcRenews = 0
+    src.renewLogin = { srcRenews += 1; return "测试：不续" }
     let tExp = tDown.addingTimeInterval(11 * 60)
     q.sync { _ = src.read(now: tExp) }
-    check(fin.wait(timeout: .now() + 5) == .success && fetchCalls == 5 && (src.lastProblem ?? "").contains("过期"), "K: 令牌过期就不问")
+    check(fin.wait(timeout: .now() + 5) == .success && fetchCalls == 5 && srcRenews == 1
+          && (src.lastProblem ?? "").contains("过期") && (src.lastProblem ?? "").contains("测试：不续"), "K: 令牌过期、claude 没续成 → 不问，说明原因")
     // 钥匙串弹框（超时）：这次运行不再读
     nextCreds = .prompted
     let callsBefore = credCalls
@@ -492,6 +495,74 @@ do {
     q.sync { _ = bo.read(now: tb3) }
     _ = finB.wait(timeout: .now() + 5)
     check(q.sync { bo.notBefore } == tb3.addingTimeInterval(600) && bo.persistentFailures == 1, "K: 连不上不翻倍")
+
+    // 令牌过期 → 请 claude 续登录：续上了就马上问；没续上按 10 分钟起翻倍再试；手动刷新马上再试
+    let rn = ClaudeOAuthUsageSource()
+    rn.stateQueue = q
+    rn.defaults = testDefaults
+    rn.networkUp = true
+    var rnKeychain: ClaudeOAuthUsageSource.Credentials = .expired
+    var rnRenewWorks = true
+    var rnRenewResult: String? = nil
+    var rnRenews = 0, rnFetches = 0, rnReads = 0
+    rn.readCredentials = { _ in rnReads += 1; return rnKeychain }
+    rn.renewLogin = {
+        rnRenews += 1
+        if rnRenewWorks { rnKeychain = .token("renewed-token") }
+        return rnRenewResult
+    }
+    rn.fetch = { request, done in
+        rnFetches += 1
+        let auth = request.value(forHTTPHeaderField: "Authorization")
+        DispatchQueue.global().async { done(.init(status: auth == "Bearer renewed-token" ? 200 : 401, body: body, retryAfter: nil)) }
+    }
+    let finR = DispatchSemaphore(value: 0)
+    rn.onFinished = { finR.signal() }
+    var tr = Date()
+    q.sync { _ = rn.read(now: tr) }
+    check(finR.wait(timeout: .now() + 5) == .success && rnRenews == 1 && rnFetches == 1 && rnReads == 2, "K: 令牌过期 → 请 claude 续、再读钥匙串、马上问（续 \(rnRenews) 次，问 \(rnFetches) 次）")
+    q.sync { out = rn.read(now: tr.addingTimeInterval(1)) }
+    check(out.count == 2 && rn.lastProblem == nil && rn.renewFailures == 0, "K: 续上后拿到新数据，没有遗留提示")
+    // 8 小时后又过期：上次续成功了，不用等，直接再续
+    rnKeychain = .expired
+    tr = tr.addingTimeInterval(8 * 3600)
+    q.sync { _ = rn.read(now: tr) }
+    check(finR.wait(timeout: .now() + 5) == .success && rnRenews == 2 && rnFetches == 2, "K: 下次过期照样马上续")
+    // 续不上（比如 refresh token 也失效了，要用户重新登录）
+    rnKeychain = .expired; rnRenewWorks = false; rnRenewResult = "测试：要重新登录"
+    tr = tr.addingTimeInterval(8 * 3600)
+    q.sync { _ = rn.read(now: tr) }
+    check(finR.wait(timeout: .now() + 5) == .success && rnRenews == 3 && rnFetches == 2 && rn.renewFailures == 1
+          && (rn.lastProblem ?? "").contains("测试：要重新登录") && (rn.lastProblem ?? "").contains("10 分钟"), "K: 续不上 → 不问，提示里写原因和下次什么时候试")
+    q.sync { _ = rn.read(now: tr.addingTimeInterval(130)) }
+    check(finR.wait(timeout: .now() + 5) == .success && rnRenews == 3 && rnFetches == 2, "K: 续不上后 10 分钟内只看钥匙串，不再跑 claude")
+    q.sync { _ = rn.read(now: tr.addingTimeInterval(600)) }
+    check(finR.wait(timeout: .now() + 5) == .success && rnRenews == 4 && rn.renewFailures == 2, "K: 10 分钟后再续一次")
+    q.sync { _ = rn.read(now: tr.addingTimeInterval(600 + 15 * 60)) }
+    check(finR.wait(timeout: .now() + 5) == .success && rnRenews == 4, "K: 又没续上 → 下次等 20 分钟（15 分钟时不跑）")
+    q.sync { _ = rn.read(now: tr.addingTimeInterval(600 + 20 * 60)) }
+    check(finR.wait(timeout: .now() + 5) == .success && rnRenews == 5 && rn.renewFailures == 3, "K: 20 分钟后再续")
+    // claude 跑完了但钥匙串还是过期的：也算没续成
+    rnRenewResult = nil
+    q.sync { rn.requestSoon(); _ = rn.read(now: tr.addingTimeInterval(600 + 21 * 60)) }
+    check(finR.wait(timeout: .now() + 5) == .success && rnRenews == 6 && rn.renewFailures == 1
+          && (rn.lastProblem ?? "").contains("还是过期"), "K: 手动刷新不等间隔马上续；跑完还过期也算没续成")
+    // 等待期间用户自己跑了 claude（钥匙串里已经是新的）：不用续，照常问
+    rnKeychain = .token("renewed-token")
+    q.sync { _ = rn.read(now: tr.addingTimeInterval(600 + 24 * 60)) }
+    check(finR.wait(timeout: .now() + 5) == .success && rnRenews == 6 && rnFetches == 3, "K: 钥匙串里已经是新的 → 不跑 claude，直接问")
+    // 手动刷新：续上了马上拿到数据（这正是「点刷新也不更新」那个问题）
+    rnKeychain = .expired; rnRenewWorks = true
+    q.sync { _ = rn.read(now: tr.addingTimeInterval(600 + 24 * 60 + 30)) }   // 2 分钟内：不问
+    check(finR.wait(timeout: .now() + 0.5) == .timedOut, "K: 2 分钟内自动刷新不问")
+    q.sync { rn.requestSoon(); out = rn.read(now: tr.addingTimeInterval(600 + 24 * 60 + 60)) }
+    check(finR.wait(timeout: .now() + 5) == .success && rnRenews == 7 && rnFetches == 4, "K: 令牌过期时点刷新 → 续登录并马上问")
+    q.sync { out = rn.read(now: tr.addingTimeInterval(600 + 24 * 60 + 61)) }
+    check(out.count == 2 && rn.lastProblem == nil, "K: 点刷新后拿到新数据")
+    // 真的命令行参数：只跑 /cost，关钩子、不存对话、不连 MCP、最便宜的模型
+    let a = ClaudeCLILogin.args
+    check(a.starts(with: ["-p", "/cost"]) && a.contains("--no-session-persistence") && a.contains("--strict-mcp-config")
+          && a.contains(#"{"disableAllHooks":true}"#) && a.contains("haiku"), "K: claude 续登录的参数")
 
     // 关掉：不读不问，读数清空
     let off = ClaudeOAuthUsageSource()

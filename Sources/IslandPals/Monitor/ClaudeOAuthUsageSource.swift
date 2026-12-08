@@ -6,7 +6,10 @@ import Security
 /// Claude Code 登录后把 OAuth 登录存在钥匙串的「Claude Code-credentials」里（它自己就是用 /usr/bin/security 存的，
 /// 所以用同一个 security 命令读不会弹钥匙串授权框）。这里只读、只拿 accessToken 和 expiresAt，
 /// 只发给 https://api.anthropic.com/api/oauth/usage（GET，不跟随跳转）。
-/// - 不续期：令牌过期了就什么也不做，等 Claude Code 自己续上（refresh token 会轮换，替它续可能把 Claude Code 登出）。
+/// - 不自己续期（refresh token 会轮换，替它续可能把 Claude Code 登出）。令牌过期时请官方 `claude` 命令行自己续：
+///   跑一次 `claude -p /cost`（本地命令，不调模型、不花额度），Claude Code 启动时用它自己的 refresh token 续好、
+///   写回钥匙串，这里再读一次。CodexBar 也是让 claude 自己续（它跑 /status）。见 ClaudeCLILogin。
+///   自动续失败时间隔从 10 分钟起每次翻倍，最长 6 小时；手动刷新马上再试。
 /// - 不写钥匙串，不记日志，不打印，不存盘；每次要用时现读，用完就丢。
 /// - 默认钥匙串锁着时这一轮不读（不起 security，免得弹解锁框）。
 /// - 读钥匙串超时（多半是弹了授权框）或被拒绝 / 取消（security 退出码不是 0 也不是 44）就停用，
@@ -65,6 +68,13 @@ final class ClaudeOAuthUsageSource: QuotaSource {
     /// 测试时可以换掉：读登录、发请求。默认读钥匙串、走 URLSession。
     var readCredentials: (Date) -> Credentials = ClaudeOAuthUsageSource.keychainCredentials
     var fetch: (URLRequest, @escaping (Response) -> Void) -> Void = ClaudeOAuthUsageSource.urlSessionFetch
+    /// 令牌过期时请 claude 命令行自己续。返回 nil 表示跑完了，否则是没续成的原因。在后台队列上调用。
+    var renewLogin: () -> String? = ClaudeCLILogin.renew
+    /// 自动续登录失败后，下一次自动续至少等多久；连着失败时从这里开始翻倍（最长 maxBackoff）。
+    var renewBackoff: TimeInterval = 10 * 60
+    /// 上次请 claude 续登录的时间、连着失败了几次。
+    private var lastRenew: Date?
+    private(set) var renewFailures = 0
 
     private var lastReadings: [QuotaReading] = []
     private var lastAttempt: Date?
@@ -91,6 +101,7 @@ final class ClaudeOAuthUsageSource: QuotaSource {
             stopped = false
         }
         persistentFailures = 0
+        renewFailures = 0
         if notBeforeIsPersistent {
             notBefore = nil
             notBeforeIsPersistent = false
@@ -129,11 +140,23 @@ final class ClaudeOAuthUsageSource: QuotaSource {
         }
         lastAttempt = now
         inFlight = true
+        // 令牌过期时能不能请 claude 续：手动刷新随时可以；自动的话上次续失败后要等够（成功过就不用等）。
+        let mayRenew = force || renewFailures == 0
+            || lastRenew.map { now.timeIntervalSince($0) >= QuotaBackoff.delay(base: renewBackoff, failures: renewFailures, cap: maxBackoff) } ?? true
         let readCredentials = self.readCredentials
         let fetch = self.fetch
+        let renewLogin = self.renewLogin
         let back = stateQueue
         runner.async { [weak self] in
-            switch readCredentials(Date()) {
+            var credentials = readCredentials(Date())
+            // nil：这次没请 claude 续；.some(nil)：续好了；.some(原因)：没续成。
+            var renewal: String?? = nil
+            if case .expired = credentials, mayRenew {
+                renewal = .some(renewLogin())
+                credentials = readCredentials(Date())
+            }
+            if let renewal { back.async { self?.noteRenewal(renewal, credentials: credentials, at: now) } }
+            switch credentials {
             case .token(let token):
                 let request = Self.makeRequest(token: token)
                 fetch(request) { response in
@@ -147,6 +170,21 @@ final class ClaudeOAuthUsageSource: QuotaSource {
         return lastReadings
     }
 
+    /// 记下请 claude 续登录的结果。续完钥匙串里还是过期的，也算没续成。
+    private func noteRenewal(_ problem: String?, credentials: Credentials, at time: Date) {
+        lastRenew = time
+        if problem == nil, case .token = credentials {
+            renewFailures = 0
+            renewProblem = nil
+        } else {
+            renewFailures += 1
+            renewProblem = problem ?? "claude 跑完了，钥匙串里的登录还是过期的"
+        }
+    }
+
+    /// 最近一次请 claude 续登录没成的原因。
+    private var renewProblem: String?
+
     private func finishWithoutRequest(_ credentials: Credentials) {
         inFlight = false
         defer { onFinished?() }
@@ -155,8 +193,13 @@ final class ClaudeOAuthUsageSource: QuotaSource {
         case .token:
             break
         case .expired:
-            // 过一个 minInterval 再看钥匙串：Claude Code 一跑起来就会续上。
-            lastProblem = "Claude Code 的登录已过期，等它自己续上（这里不续）"
+            // 没续成就等下一轮：自动续按翻倍的间隔再试；用户自己跑 claude 续上了，下一轮读钥匙串就能用。
+            if let renewProblem {
+                let wait = QuotaBackoff.delay(base: renewBackoff, failures: renewFailures, cap: maxBackoff)
+                lastProblem = "Claude Code 的登录已过期，请 claude 续没成（\(renewProblem)），\(QuotaBackoff.text(wait))后再试"
+            } else {
+                lastProblem = "Claude Code 的登录已过期，等下一轮请 claude 续"
+            }
         case .missing(let why):
             lastProblem = why
             notBefore = anchor.addingTimeInterval(missingRetry)
@@ -333,5 +376,59 @@ enum QuotaBackoff {
     /// 「25 分钟」「6 小时」这样的说法。
     static func text(_ seconds: TimeInterval) -> String {
         seconds >= 2 * 3600 ? "\(Int((seconds / 3600).rounded())) 小时" : "\(Int((seconds / 60).rounded())) 分钟"
+    }
+}
+
+// MARK: - 请官方 claude 命令行自己续登录
+
+/// Claude Code 的访问令牌大约 8 小时过期。只用桌面版 Claude（Code 标签页）时，钥匙串里命令行那份登录不会被续，
+/// 岛就一直拿不到新数据。这里跑一次 `claude -p /cost`：
+/// - /cost 是本地命令，不调模型、不花额度（输出 JSON 里 num_turns 是 0）；Claude Code 启动时自己检查令牌，
+///   过期了就用它自己的 refresh token 续好、写回钥匙串（续期、轮换、加锁都是它自己的逻辑，App 不碰 refresh token）。
+/// - 不让这次运行留下痕迹：关掉钩子（不会在岛上、cross-ai 里冒出一个假会话），不存对话，不连 MCP 服务器，
+///   不自动更新；在家目录里跑（Claude Code 早就认识这个目录，不会新建项目记录）。
+/// - 保险：万一哪个版本把 /cost 当成提问发给了模型，就用最便宜的模型，并且之后不再自动跑。
+enum ClaudeCLILogin {
+    static let args = ["-p", "/cost", "--output-format", "json", "--no-session-persistence",
+                       "--strict-mcp-config", "--model", "haiku",
+                       "--settings", #"{"disableAllHooks":true}"#]
+
+    /// 发现 /cost 调了模型以后不再跑（重启 App 前有效）。
+    private static var calledModel = false
+    private static let lock = NSLock()
+
+    /// 官方安装器、旧版本地安装、Homebrew、npm 全局。
+    static func locate(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        let candidates = [
+            home.appendingPathComponent(".local/bin/claude").path,
+            home.appendingPathComponent(".claude/local/claude").path,
+            "/opt/homebrew/bin/claude",
+            "/usr/local/bin/claude",
+            home.appendingPathComponent(".npm-global/bin/claude").path,
+        ]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// 返回 nil 表示跑完了（是否续上要再读钥匙串才知道），否则是原因。会阻塞几秒，只在后台队列上调用。
+    static func renew() -> String? {
+        lock.lock(); let stop = calledModel; lock.unlock()
+        if stop { return "上次 claude -p /cost 调了模型，已停用自动续登录" }
+        guard let path = locate() else { return "没找到 claude 命令行" }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        // 去掉别的客户端可能留下的 CLAUDE_* / ANTHROPIC_* 变量，免得被当成子会话或者连到别的服务上。
+        guard let r = ProcessRunner.run(path, args: args,
+                                        extraEnv: ["DISABLE_AUTOUPDATER": "1",
+                                                   "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"],
+                                        dropEnvPrefixes: ["CLAUDE", "ANTHROPIC_"], cwd: home, timeout: 45) else {
+            return "claude 起不来"
+        }
+        if r.timedOut { return "claude 45 秒没跑完" }
+        let obj = try? JSONSerialization.jsonObject(with: r.output) as? [String: Any]
+        if let turns = obj.flatMap({ QuotaValue.number($0["num_turns"]) }), turns > 0 {
+            lock.lock(); calledModel = true; lock.unlock()
+            return "claude -p /cost 调了模型，已停用自动续登录"
+        }
+        if r.status != 0 { return "claude 退出码 \(r.status)" }
+        return nil
     }
 }

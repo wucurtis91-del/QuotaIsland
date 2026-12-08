@@ -68,11 +68,16 @@ enum ProcessRunner {
         var timedOut: Bool
     }
 
-    static func run(_ path: String, args: [String], extraEnv: [String: String] = [:], timeout: TimeInterval) -> Result? {
+    /// - dropEnvPrefixes: 从继承来的环境变量里去掉以这些开头的（比如别的客户端留下的 CLAUDE_、ANTHROPIC_）。
+    /// - cwd: 在哪个文件夹里跑；nil 表示不指定。
+    static func run(_ path: String, args: [String], extraEnv: [String: String] = [:],
+                    dropEnvPrefixes: [String] = [], cwd: URL? = nil, timeout: TimeInterval) -> Result? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
+        if let cwd { p.currentDirectoryURL = cwd }
         var env = ProcessInfo.processInfo.environment
+        for k in env.keys where dropEnvPrefixes.contains(where: { k.hasPrefix($0) }) { env[k] = nil }
         for (k, v) in extraEnv { env[k] = v }
         p.environment = env
         p.standardInput = FileHandle.nullDevice
