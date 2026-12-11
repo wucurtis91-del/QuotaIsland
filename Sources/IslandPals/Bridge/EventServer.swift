@@ -5,7 +5,7 @@ import PalsCore
 /// 私有 Unix socket：只有本用户能连（文件 0600 + getpeereid 核对 uid + token）。
 /// 支持单向通知事件，也支持双向交互请求（expectReply == true，用于跨桌面 Grill / 审批快捷回复）。
 final class EventServer {
-    private var listenFD: Int32 = -1
+    private var boundFile: (device: dev_t, inode: ino_t)?
     private var source: DispatchSourceRead?
     private let queue = DispatchQueue(label: "islandpals.events")
     private let token: String
@@ -55,10 +55,11 @@ final class EventServer {
         chmod(path, 0o600)
         guard listen(fd, 32) == 0 else { close(fd); return false }
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-        listenFD = fd
+        var info = stat()
+        if lstat(path, &info) == 0 { boundFile = (info.st_dev, info.st_ino) }
 
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        src.setEventHandler { [weak self] in self?.acceptAll() }
+        src.setEventHandler { [weak self] in self?.acceptAll(fd) }
         src.setCancelHandler { close(fd) }
         src.resume()
         source = src
@@ -74,7 +75,14 @@ final class EventServer {
 
         source?.cancel()
         source = nil
-        unlink(PalsPaths.socketPath)
+        if let mine = boundFile {
+            var info = stat()
+            let path = PalsPaths.socketPath
+            if lstat(path, &info) == 0, info.st_dev == mine.device, info.st_ino == mine.inode {
+                unlink(path)
+            }
+            boundFile = nil
+        }
     }
 
     /// 把用户在小窗里的选择/审批结果写回给等待中的 hook 进程，并关闭连接。
@@ -114,7 +122,7 @@ final class EventServer {
         DispatchQueue.main.async { [weak self] in self?.onExpire?(requestId, !replyFirst) }
     }
 
-    private func acceptAll() {
+    private func acceptAll(_ listenFD: Int32) {
         while true {
             let c = accept(listenFD, nil, nil)
             if c < 0 { break }

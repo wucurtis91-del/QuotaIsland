@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let codexWork = CodexWorkWatcher()
     var island: IslandWindowController?
     var menu: StatusMenuController?
+    private var isDuplicateLaunch = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 已经有一份在跑：唤醒已运行实例打开主窗口，再退出新进程（像正常桌面软件一样点开图标就能看到界面）。
@@ -20,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !tok.isEmpty {
                 PalsWire.send(["v": 1, "token": tok, "event": "OpenMainWindow"])
             }
+            isDuplicateLaunch = true
             NSApp.terminate(nil)
             return
         }
@@ -129,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard !isDuplicateLaunch else { return }
         WidgetSync.shared.recordAppExit()
         server.stop()
     }

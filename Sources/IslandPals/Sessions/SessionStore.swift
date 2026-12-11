@@ -8,6 +8,7 @@ final class SessionStore: ObservableObject {
     /// 做完的会话保留在任务页底部的「已完成」卡片，不影响 sessions 的语义。
     @Published private(set) var finished: [FinishedCard] = []
     @Published private(set) var recentEvents: [SessionEvent] = []
+    private let observingSince = Date()
     private var hiddenWorkTurns: [String: Date] = [:]
 
     private func record(_ session: PalSession, _ message: String, at date: Date = Date()) {
@@ -695,7 +696,7 @@ final class SessionStore: ObservableObject {
         let prefix = "work-mode:"
         let native = Set(sessions.filter { $0.agent == .codex && !$0.sessionId.hasPrefix(prefix) }.map(\.sessionId))
         let visible = turns.filter { $0.value.ids.isDisjoint(with: native) }
-        func show(_ id: String, _ turn: CodexWorkTurns.Turn) -> String {
+        func show(_ id: String, _ turn: CodexWorkTurns.Turn, active: Bool) -> String {
             let sid = prefix + id
             let key = "codex:" + sid
             let current = sessions.first(where: { $0.key == key })
@@ -720,7 +721,14 @@ final class SessionStore: ObservableObject {
                     $0.lastEventAt = signal
                 }
                 if let session = sessions.first(where: { $0.key == key }) {
-                    if current == nil { record(session, L("桌面回合开始", "Desktop turn started"), at: turn.started) }
+                    if current?.startedAt != turn.started {
+                        record(session, L("桌面回合开始", "Desktop turn started"), at: turn.started)
+                        if active, turn.started >= observingSince {
+                            enqueue(Burst(kind: .started, agent: .codex,
+                                          title: L("Codex 开始工作", "Codex started working"),
+                                          subtitle: title, duration: 2.4, sourceSession: session))
+                        }
+                    }
                     if unconfirmed && current?.statusNote == nil {
                         record(session, L("等待新的桌面信号", "Awaiting desktop signal"))
                     }
@@ -731,7 +739,7 @@ final class SessionStore: ObservableObject {
         for end in completed where end.turn.ids.isDisjoint(with: native) {
             if finished.contains(where: { end.turn.ids.contains($0.session.sessionId) && $0.finishedAt >= end.turn.started }) { continue }
             guard hiddenWorkTurns[prefix + end.key] != end.turn.started else { continue }
-            let key = show(end.key, end.turn)
+            let key = show(end.key, end.turn, active: false)
             finish(key, agent: .codex, failed: false, endedAt: end.date)
         }
         for s in sessions where s.agent == .codex && s.sessionId.hasPrefix(prefix) {
@@ -744,7 +752,7 @@ final class SessionStore: ObservableObject {
             turns[String(sid.dropFirst(prefix.count))]?.started == started
         }
         for (id, turn) in visible.sorted(by: { $0.value.started < $1.value.started }) {
-            if hiddenWorkTurns[prefix + id] != turn.started { _ = show(id, turn) }
+            if hiddenWorkTurns[prefix + id] != turn.started { _ = show(id, turn, active: true) }
         }
     }
 
@@ -1297,6 +1305,11 @@ final class SessionStore: ObservableObject {
     }
 
     private func remove(_ key: String) {
+        // A very short turn can end while its start announcement is still queued or visible.
+        queue.removeAll { $0.kind == .started && $0.sourceSession?.key == key }
+        if burst?.kind == .started, burst?.sourceSession?.key == key {
+            if queue.isEmpty { burst = nil } else { present(queue.removeFirst(), at: Date()) }
+        }
         sessions.removeAll { $0.key == key }
         pops.removeAll { $0.sessionKey == key }
         if pendingRequest?.sessionKey == key { dismissPendingRequest(passthrough: true, byUser: false) }

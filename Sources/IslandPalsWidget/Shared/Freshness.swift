@@ -7,7 +7,7 @@ import PalsCore
 enum PalsFreshness: Equatable {
     case live
     case stale(since: Date)      // 心跳超过 30 分钟：数字变淡，写明多久以前
-    case offline(since: Date)    // 心跳超过 60 分钟，或有退出标记：再淡一档，提示点一下打开
+    case offline(since: Date)    // 心跳超过 60 分钟，或有退出标记：保留配色，显示离线时间
     case noData                  // 没有快照 / 快照里一家都没有
 
     static let staleAfter: TimeInterval = 30 * 60
@@ -68,9 +68,8 @@ enum PalsFreshness: Equatable {
     /// 数据部分的不透明度。
     var dim: Double {
         switch self {
-        case .live, .noData: return 1
+        case .live, .noData, .offline: return 1
         case .stale: return 0.55
-        case .offline: return 0.36
         }
     }
 
@@ -126,9 +125,7 @@ struct FreshnessNote: View {
                         AgoLabel(date: since, now: now, l: l, prefix: l("App 没在运行 · ", "App not running · "),
                                  suffix: l(" · 点我打开", " · tap"), font: QW.label(10.5), color: st.name)
                     }
-                    AgoLabel(date: since, now: now, l: l, prefix: l("App 没在运行 · ", "App not running · "),
-                             font: QW.label(10.5), color: st.name)
-                    AgoLabel(date: since, now: now, l: l, prefix: l("没在运行 · ", "Not running · "),
+                    AgoLabel(date: since, now: now, l: l, prefix: l("离线 · ", "Offline · "),
                              font: QW.label(10.5), color: st.name)
                     AgoLabel(date: since, now: now, l: l, font: QW.label(10.5), color: st.name)
                 }

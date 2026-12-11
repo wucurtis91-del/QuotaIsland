@@ -9,6 +9,7 @@ final class WidgetSync {
     static let shared = WidgetSync()
     private var bag = Set<AnyCancellable>()
     private var started = false
+    private let writer = DispatchQueue(label: "islandpals.widget-snapshot", qos: .utility)
     private weak var sessionStore: SessionStore?
     private var heartbeatTimer: Timer?
     private var lastSnapshot: WidgetQuotaSnapshot?
@@ -40,7 +41,7 @@ final class WidgetSync {
 
         // 心跳：数据没变也每 5 分钟写一次 heartbeatAt 并刷新时间线
         let timer = Timer(timeInterval: 5 * 60, repeats: true) { [weak self] _ in
-            self?.syncNow(force: true, isHeartbeat: true)
+            self?.syncNow(force: true)
         }
         RunLoop.main.add(timer, forMode: .common)
         heartbeatTimer = timer
@@ -48,9 +49,10 @@ final class WidgetSync {
         syncNow(force: true)
     }
 
-    func syncNow(force: Bool = false, isHeartbeat: Bool = false) {
+    func syncNow(force: Bool = false) {
+        guard started else { return }
         let now = Date()
-        let snapshot = buildSnapshot(now: now, isHeartbeat: isHeartbeat, appExitedAt: nil)
+        let snapshot = buildSnapshot(now: now)
         if !force, let prev = lastSnapshot,
            prev.items == snapshot.items,
            prev.recentDaily == snapshot.recentDaily,
@@ -59,30 +61,28 @@ final class WidgetSync {
             return
         }
         lastSnapshot = snapshot
-        DispatchQueue.global(qos: .utility).async {
-            snapshot.save()
-            WidgetCenter.shared.reloadAllTimelines()
+        writer.async {
+            if snapshot.save() { WidgetCenter.shared.reloadAllTimelines() }
         }
     }
 
     /// 主 App 正常退出时（applicationWillTerminate）同步写入 appExitedAt 并触发刷新。
     func recordAppExit() {
+        // A duplicate app launch terminates before start(). Only the live publisher owns the exit marker.
+        guard started, var snapshot = lastSnapshot else { return }
+        started = false
+        bag.removeAll()
         heartbeatTimer?.invalidate()
         heartbeatTimer = nil
-        let now = Date()
-        let snapshot: WidgetQuotaSnapshot
-        if var prev = lastSnapshot {
-            prev.appExitedAt = now
-            snapshot = prev
-        } else {
-            snapshot = buildSnapshot(now: now, isHeartbeat: false, appExitedAt: now)
-        }
+        snapshot.appExitedAt = Date()
         lastSnapshot = snapshot
-        snapshot.save()
-        WidgetCenter.shared.reloadAllTimelines()
+        // Finish queued updates before publishing exit, including during a rapid quit/relaunch.
+        writer.sync {
+            if snapshot.save() { WidgetCenter.shared.reloadAllTimelines() }
+        }
     }
 
-    private func buildSnapshot(now: Date, isHeartbeat: Bool, appExitedAt: Date?) -> WidgetQuotaSnapshot {
+    private func buildSnapshot(now: Date) -> WidgetQuotaSnapshot {
         let hub = MonitorHub.shared
         let analytics = TokenAnalyticsStore.shared
         let enabled = Settings.shared.enabledWidgetAgents
@@ -153,7 +153,7 @@ final class WidgetSync {
                 || prev.dailySeries != (series91.isEmpty ? nil : series91)
                 || prev.language != lang
         }()
-        if dataChanged || !isHeartbeat {
+        if dataChanged {
             lastDataUpdatedAt = now
         }
 
@@ -163,8 +163,7 @@ final class WidgetSync {
             recentDaily: recent7,
             language: lang,
             dailySeries: series91.isEmpty ? nil : series91,
-            heartbeatAt: now,
-            appExitedAt: appExitedAt
+            heartbeatAt: now
         )
     }
 }

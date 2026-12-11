@@ -7,6 +7,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private let store: SessionStore
     private let model: IslandModel
     private let settings = Settings.shared
+    private let endOfTasks = NSMenuItem.separator()
+    private var taskMenuTimer: Timer?
     var onToggleSystemFirst: (() -> Void)?
     var onDemoOuting: ((EscapeDirector.OutingTier) -> Void)?
     var systemTrusted: (() -> Bool)?
@@ -41,24 +43,58 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         return img
     }
 
+    func menuWillOpen(_ menu: NSMenu) {
+        taskMenuTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self, weak menu] _ in
+            guard let self, let menu else { return }
+            self.refreshTaskRows(in: menu)
+        }
+        taskMenuTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        taskMenuTimer?.invalidate()
+        taskMenuTimer = nil
+    }
+
+    private func refreshTaskRows(in menu: NSMenu) {
+        guard let header = menu.items.first, let separator = menu.items.firstIndex(of: endOfTasks) else { return }
+        let sessions = store.visibleSessions
+        let n = sessions.count
+        let title = n == 0 ? L("QuotaIsland · 当前没有任务在跑", "QuotaIsland · No active tasks")
+            : L("QuotaIsland · \(n) 个任务在跑", "QuotaIsland · \(n) active")
+        if header.title != title { header.title = title }
+        let rowCount = separator - 1
+        if rowCount > n {
+            for index in stride(from: rowCount, to: n, by: -1) { menu.removeItem(at: index) }
+        }
+        for (index, session) in sessions.enumerated() {
+            let row: NSMenuItem
+            if index < rowCount {
+                row = menu.items[index + 1]
+            } else {
+                row = NSMenuItem(title: "", action: #selector(jumpSession(_:)), keyEquivalent: "")
+                row.target = self
+                menu.insertItem(row, at: index + 1)
+            }
+            var label = "   ↗ \(session.agent.displayName)：\(session.title)"
+            if let group = store.workerGroup(for: session) {
+                label += L(" · 子任务 \(group.running)/\(group.workers.count) 运行中",
+                           " · \(group.running)/\(group.workers.count) workers running")
+            }
+            if row.title != label { row.title = label }
+            if row.representedObject as? String != session.key { row.representedObject = session.key }
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let n = store.visibleSessions.count
-        let head = NSMenuItem(
-            title: n == 0
-                ? L("QuotaIsland · 当前没有任务在跑", "QuotaIsland · No active tasks")
-                : L("QuotaIsland · \(n) 个任务在跑", "QuotaIsland · \(n) active"),
-            action: nil, keyEquivalent: ""
-        )
-        head.isEnabled = false
-        menu.addItem(head)
-        for s in store.visibleSessions {
-            let it = NSMenuItem(title: "   ↗ \(s.agent.displayName)：\(s.title)", action: #selector(jumpSession(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = s.key
-            menu.addItem(it)
-        }
-        menu.addItem(.separator())
+        let header = NSMenuItem()
+        header.isEnabled = false
+        menu.addItem(header)
+        menu.addItem(endOfTasks)
+        refreshTaskRows(in: menu)
 
         let prefs = NSMenuItem(title: L("偏好设置与桌面小组件…", "Settings & Widgets…"), action: #selector(openSettings), keyEquivalent: ",")
         prefs.target = self

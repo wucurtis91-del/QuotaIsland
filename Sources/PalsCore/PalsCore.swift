@@ -119,24 +119,18 @@ public struct WidgetQuotaSnapshot: Codable, Equatable {
         return try? dec.decode(WidgetQuotaSnapshot.self, from: data)
     }
 
-    public func save(to url: URL = PalsPaths.widgetSnapshotURL) {
-        let fm = FileManager.default
-        let dir = url.deletingLastPathComponent()
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    @discardableResult
+    public func save(to url: URL = PalsPaths.widgetSnapshotURL) -> Bool {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? enc.encode(self) else { return }
-        let tmp = dir.appendingPathComponent(".widget-snapshot.tmp")
         do {
-            try data.write(to: tmp, options: .atomic)
-            _ = try? fm.replaceItemAt(url, withItemAt: tmp)
-            if !fm.fileExists(atPath: url.path) {
-                try? data.write(to: url, options: .atomic)
-            }
-            chmod(url.path, 0o644)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try enc.encode(self)
+            try data.write(to: url, options: .atomic)
+            return true
         } catch {
-            try? data.write(to: url, options: .atomic)
+            return false
         }
     }
 }

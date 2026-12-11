@@ -21,6 +21,17 @@ let box = Box()
 let server = EventServer()
 server.onEvent = { e in box.lock.lock(); box.events.append(e); box.lock.unlock(); box.sem.signal() }
 server.onExpire = { id, _ in box.lock.lock(); box.expired.append(id); box.lock.unlock(); box.expSem.signal() }
+// A duplicate launch exits before it ever starts an EventServer.
+let socketMarker = Data("primary instance".utf8)
+let socketURL = URL(fileURLWithPath: PalsPaths.socketPath)
+guard let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
+      socketURL.path.hasPrefix(home + "/"), !FileManager.default.fileExists(atPath: socketURL.path) else {
+    fatalError("Expected an isolated test home")
+}
+try socketMarker.write(to: socketURL)
+EventServer().stop()
+check((try? Data(contentsOf: socketURL)) == socketMarker, "secondary shutdown preserves the primary socket path")
+try? FileManager.default.removeItem(at: socketURL)
 guard server.start() else { print("FAIL: server start"); exit(1) }
 
 func nextEvent(_ timeout: Double = 5) -> [String: Any]? {

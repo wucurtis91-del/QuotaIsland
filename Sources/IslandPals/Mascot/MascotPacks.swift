@@ -37,6 +37,7 @@ final class PackIndex {
         for k in [BurstKind.hello, .done, .archived, .waiting, .error, .compacting, .push] {
             if let v = p.burst[k.rawValue] { bst[k] = v }
         }
+        bst[.started] = act[.thinking]
         self.burst = bst
 
         var mi: [PalMood: Variants] = [:]

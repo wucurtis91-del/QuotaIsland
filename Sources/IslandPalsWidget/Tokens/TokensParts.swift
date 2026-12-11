@@ -64,7 +64,7 @@ struct TokensHeader<Trailing: View>: View {
             HStack(alignment: .bottom, spacing: 0) {
                 if let m = TokensMascot.pick(b) {
                     PalFigure(agent: m.id, state: m.state, unit: 3, showProp: true, compact: true)
-                        .opacity(b.freshness.isLive ? 1 : max(0.6, b.freshness.dim + 0.2))
+                        .opacity(min(1, b.freshness.dim + 0.2))
                         .padding(.trailing, 8)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 7) {

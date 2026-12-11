@@ -444,6 +444,8 @@ enum MascotRenderer {
         let bx: CGFloat = 10
 
         switch b.kind {
+        case .started:
+            scene(P, a, .thinking, slotX: bx, slotW: 110, baseY: by, px: p, t: t, seed: 0, mood: mood)
         case .done:
             let hop = -abs(sin(CGFloat(bt) * 5)) * 12
             mascot(P, a, x: bx, baseY: by + hop, px: p, t: t, seed: 0, walking: false)

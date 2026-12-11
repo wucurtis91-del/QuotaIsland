@@ -69,14 +69,48 @@ sqlite3_close(db)
 let meta = CodexThreadMetadata.lookup(ids: [threadID], database: database)
 precondition(meta?.project == "My Project" && meta?.title == "Test title")
 precondition(CodexThreadMetadata.lookup(ids: [UUID().uuidString], database: database) == nil)
+let launch = "codex-desktop-" + UUID().uuidString
+precondition(CodexWorkWatcher.familyPrefix(launch + "-123-t0-i1-000000-0.log", pid: 123) == launch + "-")
+precondition(CodexWorkWatcher.familyPrefix(launch + "-321-t0-i1-000000-0.log", pid: 123) == nil)
+let rpc = "[AppServerConnection] response_routed conversationId=" + thread
+func acknowledge(_ second: Int, method: String = "turn/addUserMessage", error: String = "null") {
+    let stamp = sample.replacingOccurrences(of: "00:00:00", with: String(format: "00:01:%02d", second))
+    event(stamp + rpc + " errorCode=" + error + " method=" + method + " hadPending=true")
+}
+acknowledge(0, error: "-32601")
+acknowledge(0, method: "thread/items/list")
+precondition(state.turns.isEmpty)
+acknowledge(1)
+let began = state.turns[thread]?.started
+acknowledge(2)
+precondition(began != nil && state.turns.count == 1 && state.turns[thread]?.started == began)
+event(completion.replacingOccurrences(of: "00:00:00", with: "00:01:03"))
+acknowledge(2)
+precondition(state.turns.isEmpty && state.drainCompletions().map(\.key) == [thread])
+acknowledge(4)
+precondition(state.turns.count == 1 && state.turns[thread]?.started != began)
 print("Work turn checks passed")
 
-// Optional local replay. Report only counts, never identifiers or chat content.
-for path in CommandLine.arguments.dropFirst() {
+let args = Array(CommandLine.arguments.dropFirst())
+if args.first == "--live" {
+    guard args.count == 3 else { fatalError("--live expects a conversation ID and installed hook path") }
+    let hooks = HookInstaller(hookBinary: args[2])
+    precondition(hooks.status(.codex).state == .current, "Installed Codex hook is not current")
+    precondition(CodexWorkWatcher.desktopPID() != nil, "ChatGPT desktop is not running")
+    let watcher = CodexWorkWatcher(hooks: hooks)
+    var observed = false
+    watcher.onUpdate = { active, _ in observed = active.values.contains { $0.ids.contains(args[1]) } }
+    watcher.start()
+    let deadline = Date().addingTimeInterval(12)
+    while !observed && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    precondition(observed, "Expected live conversation absent from snapshot")
+    print("Live installed-hook check passed: active conversation surfaced")
+} else if !args.isEmpty {
     var replay = CodexWorkTurns()
     var peak = 0
     var completed = 0
-    for line in try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n") {
+    let lines = try args.flatMap { try String(contentsOfFile: $0, encoding: .utf8).split(separator: "\n") }.sorted()
+    for line in lines {
         replay.consume(line, since: .distantPast)
         completed += replay.drainCompletions().count
         peak = max(peak, replay.turns.count)

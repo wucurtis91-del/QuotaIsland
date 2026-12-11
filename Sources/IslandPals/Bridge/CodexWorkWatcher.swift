@@ -1,7 +1,7 @@
 import AppKit
 
 /// Work Mode can run without CLI hooks. Its desktop log records local executor turn
-/// preparation, temporary route aliases and teardown. Only consume those event types.
+/// preparation and teardown. A helper from the same desktop launch acknowledges follow-up messages.
 struct CodexWorkTurns {
     struct Turn {
         let started: Date
@@ -14,6 +14,7 @@ struct CodexWorkTurns {
         var lastSignal: Date { latestSignal ?? started }
         func isUnconfirmed(at now: Date) -> Bool { now.timeIntervalSince(lastSignal) >= 600 }
     }
+    private var lastEnd: [String: Date] = [:]
     private(set) var turns: [String: Turn] = [:]
     struct Completion {
         let key: String
@@ -52,6 +53,16 @@ struct CodexWorkTurns {
         let message = fields.dropFirst(2).prefix { !$0.contains("=") }.joined(separator: " ")
         let route = "[browser-session-registry] IAB_LIFECYCLE "
         switch message {
+        case "[AppServerConnection] response_routed":
+            // Steering an existing turn also sends addUserMessage. Keep the original start.
+            guard field("method") == "turn/addUserMessage", field("errorCode") == "null",
+                  let conversation = id("conversationId"), date > (lastEnd[conversation] ?? .distantPast) else { return }
+            let key = turns.first { $0.value.ids.contains(conversation) }?.key ?? conversation
+            if turns[key] == nil {
+                turns[key] = Turn(started: date, ids: [conversation], renderer: nil)
+            }
+            let latest = max(turns[key]?.lastSignal ?? date, date)
+            turns[key]?.latestSignal = latest
         case route + "prepared local Work session route":
             guard let key = id("conversationId") else { return }
             if turns[key] == nil {
@@ -63,11 +74,18 @@ struct CodexWorkTurns {
             guard let old = id(bound ? "browserConversationId" : "sourceConversationId"),
                   let new = id(bound ? "conversationId" : "targetConversationId"),
                   let key = turns.first(where: { $0.value.ids.contains(old) })?.key else { return }
+            if let other = turns[new], new != key {
+                turns[key]?.ids.formUnion(other.ids)
+                turns.removeValue(forKey: new)
+            }
             turns[key]?.ids.insert(new)
             turns[key]?.latestSignal = date
         case "[electron-message-handler] [desktop-notifications] received turn-complete":
             guard let ended = id("conversationId") else { return }
+            let latest = max(lastEnd[ended] ?? date, date)
+            lastEnd[ended] = latest
             if let key = turns.first(where: { $0.value.ids.contains(ended) })?.key,
+               let active = turns[key], active.started <= date,
                let turn = turns.removeValue(forKey: key) {
                 completions.append(Completion(key: key, turn: turn, date: date))
             } else if let renderer = field("rendererWebContentsId") {
@@ -98,10 +116,16 @@ final class CodexWorkWatcher {
     private var timer: DispatchSourceTimer?
     private var turns = CodexWorkTurns()
     private var pid: pid_t?
-    private var file: URL?
-    private var offset: UInt64 = 0
-    private var partial = Data()
-    private var discardLine = false
+    private struct Cursor {
+        var offset: UInt64 = 0
+        var partial = Data()
+        var discardLine = false
+    }
+    private var cursors: [URL: Cursor] = [:]
+    private var launchPrefix: String?
+    private var logFiles: [URL] = []
+    private let hooks: HookInstaller
+    init(hooks: HookInstaller = .shared) { self.hooks = hooks }
     private var enabled = false
     private var nextConfigCheck = Date.distantPast
     private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/com.openai.codex")
@@ -127,19 +151,38 @@ final class CodexWorkWatcher {
         return metadata[ids]
     }
 
-    private func initialLogs(pid: pid_t) -> [URL] {
-        let fm = FileManager.default
-        let files = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey],
-                                  options: [.skipsHiddenFiles])
-        var logs: [(URL, Date)] = []
-        while let url = files?.nextObject() as? URL {
-            guard url.pathExtension == "log", url.lastPathComponent.contains("-\(pid)-t0-"),
-                  let changed = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  changed >= processStart else { continue }
-            logs.append((url, changed))
-        }
-        return logs.sorted { $0.1 < $1.1 }.map(\.0)
+    // The main process and its helper have different PIDs but the same launch UUID.
+    // Selecting all t0 logs by date alone can import another running desktop instance.
+    static func familyPrefix(_ filename: String, pid: pid_t) -> String? {
+        guard let range = filename.range(of: "-\(pid)-t0-"),
+              filename.hasPrefix("codex-desktop-") else { return nil }
+        let prefix = String(filename[..<range.lowerBound])
+        guard UUID(uuidString: String(prefix.dropFirst("codex-desktop-".count))) != nil else { return nil }
+        return prefix + "-"
     }
+
+    private func discoverLogs(pid: pid_t, now: Date) {
+        let fm = FileManager.default
+        var files: [URL] = []
+        if launchPrefix == nil {
+            let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey],
+                                       options: [.skipsHiddenFiles])
+            while let url = walker?.nextObject() as? URL {
+                guard url.pathExtension == "log", url.lastPathComponent.contains("-t0-"),
+                      let changed = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                      changed >= processStart else { continue }
+                files.append(url)
+            }
+            launchPrefix = files.compactMap { Self.familyPrefix($0.lastPathComponent, pid: pid) }.first
+        } else {
+            let dirs = Set([now, now.addingTimeInterval(-86400)].map { root.appendingPathComponent(day.string(from: $0)) })
+            files = dirs.flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
+        }
+        guard let prefix = launchPrefix else { return }
+        logFiles = Array(Set(files.filter { $0.pathExtension == "log" && $0.lastPathComponent.hasPrefix(prefix)
+            && $0.lastPathComponent.contains("-t0-") }))
+    }
+
     var onUpdate: (([String: CodexWorkTurns.Turn], [CodexWorkTurns.Completion]) -> Void)?
 
     func start() {
@@ -170,40 +213,35 @@ final class CodexWorkWatcher {
         let now = Date()
         let current = Self.desktopPID()
         if now >= nextConfigCheck {
-            enabled = HookInstaller.shared.status(.codex).state == .current
+            enabled = hooks.status(.codex).state == .current
             nextConfigCheck = now.addingTimeInterval(10)
         }
         let wasActive = !turns.turns.isEmpty
         if current != pid || !enabled {
             turns = CodexWorkTurns()
-            file = nil
+            cursors.removeAll()
+            logFiles.removeAll()
+            launchPrefix = nil
             pid = current
             nextLogDiscovery = .distantPast
         }
         if enabled, let current {
-            if file == nil, now >= nextLogDiscovery {
-                nextLogDiscovery = now.addingTimeInterval(10)
-                // Rebuild active turns for this instance, including starts before midnight.
-                let lock = FileManager.default.homeDirectoryForCurrentUser
-                    .appendingPathComponent("Library/Application Support/Codex/SingletonLock")
-                let lockDate = (try? FileManager.default.attributesOfItem(atPath: lock.path))?[.creationDate] as? Date
-                processStart = NSRunningApplication(processIdentifier: current)?.launchDate
-                    ?? lockDate ?? now.addingTimeInterval(-86400)
-                processStart = processStart.addingTimeInterval(-2)
-                for url in initialLogs(pid: current) { read(url, since: processStart) }
-            } else if let file {
-                let directories = Set([file.deletingLastPathComponent(), root.appendingPathComponent(day.string(from: now), isDirectory: true)])
-                let logs = directories.flatMap {
-                    (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-                }.filter { $0.lastPathComponent.contains("-\(current)-t0-") && $0.pathExtension == "log" }
-                let sorted = logs.compactMap { url -> (URL, Date)? in
-                    guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                          modified >= processStart else { return nil }
-                    return (url, modified)
-                }.sorted { $0.1 < $1.1 }
-                let start = sorted.firstIndex { $0.0 == file } ?? 0
-                for (url, _) in sorted.dropFirst(start) { read(url, since: processStart) }
+            if now >= nextLogDiscovery {
+                nextLogDiscovery = now.addingTimeInterval(4)
+                if launchPrefix == nil {
+                    let lock = FileManager.default.homeDirectoryForCurrentUser
+                        .appendingPathComponent("Library/Application Support/Codex/SingletonLock")
+                    let lockDate = (try? FileManager.default.attributesOfItem(atPath: lock.path))?[.creationDate] as? Date
+                    processStart = (NSRunningApplication(processIdentifier: current)?.launchDate
+                        ?? lockDate ?? now.addingTimeInterval(-86400)).addingTimeInterval(-2)
+                }
+                discoverLogs(pid: current, now: now)
             }
+            var events: [String] = []
+            for file in logFiles { read(file, events: &events) }
+            // Millisecond ISO timestamps sort lexically. Replay across both processes,
+            // including startup recovery, before publishing a single coherent snapshot.
+            for line in events.sorted() { turns.consume(line[...], since: processStart) }
         }
         if now >= nextMetadataCheck {
             checkedIDs.removeAll()
@@ -225,39 +263,31 @@ final class CodexWorkWatcher {
         }
     }
 
-    private func read(_ url: URL, since cutoff: Date) {
+    private func read(_ url: URL, events: inout [String]) {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd() else { return }
-        if url != file || size < offset {
-            file = url
-            offset = 0
-            partial.removeAll()
-            discardLine = false
-        }
-        guard size > offset else { return }
-        guard (try? handle.seek(toOffset: offset)) != nil else { return }
-        // A large log or a busy poll interval must not discard the start or completion.
-        while offset < size {
-            let count = Int(min(size - offset, 64 * 1024))
+        var cursor = cursors[url] ?? Cursor()
+        if size < cursor.offset { cursor = Cursor() }
+        guard size > cursor.offset, (try? handle.seek(toOffset: cursor.offset)) != nil else { return }
+        while cursor.offset < size {
+            let count = Int(min(size - cursor.offset, 64 * 1024))
             guard let data = try? handle.read(upToCount: count), !data.isEmpty else { break }
-            offset += UInt64(data.count)
-            consume(data, since: cutoff)
-        }
-    }
-
-    private func consume(_ data: Data, since cutoff: Date) {
-        partial.append(data)
-        while let newline = partial.firstIndex(of: 10) {
-            if !discardLine {
-                let line = String(decoding: partial[..<newline], as: UTF8.self)
-                if line.contains("session route") || line.contains("reassigned browser use route") || line.contains("received turn-complete") {
-                    turns.consume(line[...], since: cutoff)
+            cursor.offset += UInt64(data.count)
+            cursor.partial.append(data)
+            while let newline = cursor.partial.firstIndex(of: 10) {
+                if !cursor.discardLine, cursor.partial.distance(from: cursor.partial.startIndex, to: newline) <= 8192 {
+                    let line = String(decoding: cursor.partial[..<newline], as: UTF8.self)
+                    if line.contains("session route") || line.contains("reassigned browser use route")
+                        || line.contains("received turn-complete") || line.contains(" method=turn/addUserMessage ") {
+                        events.append(line)
+                    }
                 }
+                cursor.partial = cursor.partial.suffix(from: newline + 1)
+                cursor.discardLine = false
             }
-            partial = partial.suffix(from: newline + 1)
-            discardLine = false
+            if cursor.partial.count > 8192 { cursor.partial.removeAll(); cursor.discardLine = true }
         }
-        if partial.count > 8192 { partial.removeAll(); discardLine = true }
+        cursors[url] = cursor
     }
 }

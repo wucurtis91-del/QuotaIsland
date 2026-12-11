@@ -124,7 +124,7 @@ struct JumpNotice: Identifiable, Equatable {
 }
 
 enum BurstKind: String {
-    case hello, done, archived, waiting, error, compacting, push
+    case hello, started, done, archived, waiting, error, compacting, push
 }
 
 struct Burst: Identifiable, Equatable {
