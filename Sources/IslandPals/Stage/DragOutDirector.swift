@@ -74,6 +74,7 @@ final class DragOutDirector {
     private var world: World?
     private var phys = PhysicsWorld(size: .zero, ledges: [])
     private var pals: [FreePal] = []
+    private var ensemble = MascotEnsemble()
     private var nextWorldScan: Double = 0
     private var scanning = false
     private let scanQueue = DispatchQueue(label: "islandpals.dragout.world-scan", qos: .userInitiated)
@@ -263,6 +264,7 @@ final class DragOutDirector {
     }
 
     private func teardownAll() {
+        ensemble = MascotEnsemble()
         stopChecks()
         if let o = screenObserver { NotificationCenter.default.removeObserver(o) }
         if let o = spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
@@ -363,8 +365,14 @@ final class DragOutDirector {
         }
         let ptr = PointerProbe.sample(space: space, now: now)
         let interactive = Settings.shared.mouseInteractionEnabled
+        let members = pals.compactMap { pal -> MascotEnsemble.Member? in
+            guard pal.releasedAt != nil, case .live(let b) = pal.phase, b.availableForPlay,
+                  let ledge = b.standingLedge else { return nil }
+            return .init(key: pal.key, agent: pal.agent, feet: b.body.pos, size: b.bodySize, ledge: ledge)
+        }
+        let cues = ensemble.update(members, pointer: ptr, enabled: interactive)
         for pal in pals {
-            step(pal, now: now, dt: dt, ptr: ptr, interactive: interactive, space: space)
+            step(pal, cue: cues[pal.key], now: now, dt: dt, ptr: ptr, interactive: interactive, space: space)
         }
         let done = pals.filter(\.finished)
         if !done.isEmpty {
@@ -374,7 +382,7 @@ final class DragOutDirector {
         if pals.isEmpty { teardownAll() }
     }
 
-    private func step(_ pal: FreePal, now: Double, dt: Double, ptr: PointerSample, interactive: Bool, space: StageSpace) {
+    private func step(_ pal: FreePal, cue: MascotCue?, now: Double, dt: Double, ptr: PointerSample, interactive: Bool, space: StageSpace) {
         switch pal.phase {
         case .live(var beh):
             // 脚下的窗口被拖动：人和平台一起平移
@@ -406,7 +414,8 @@ final class DragOutDirector {
                 ? PhysicsWorld(size: phys.size, ledges: phys.ledges.filter { !$0.isWindowTop }, ceiling: ceiling)
                 : phys
             let (raw, events) = beh.tick(now: now, dt: CGFloat(dt), pointer: ptr, world: stepWorld,
-                                         island: island, interactive: interactive || wasHeld)
+                                         island: island, interactive: interactive || wasHeld, ensembleCue: cue,
+                                         allowSoloReach: !ensemble.groupGestureMembers.contains(pal.key))
             var exitedTop = false
             for e in events {
                 switch e {
@@ -520,7 +529,7 @@ final class DragOutDirector {
                             at +\(Int((now - start) * 1000))ms: \(settling ? "retarget" : "replan")
                             """)
                         pal.phase = .homing(m2, start: now, replans: replans + 1)
-                        return step(pal, now: now, dt: dt, ptr: ptr, interactive: interactive, space: space)
+                        return step(pal, cue: nil, now: now, dt: dt, ptr: ptr, interactive: interactive, space: space)
                     }
                 }
             }

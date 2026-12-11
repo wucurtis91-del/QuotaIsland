@@ -127,6 +127,9 @@ struct PalBehavior {
     private var rng: UInt64
     private var eggBeat = -1
     private var lastRect: CGRect
+    private var soloReach = SoloReach()
+    private var visibleCue: MascotCue?
+    private var pressedCue: MascotCue?
     private var worldWidth: CGFloat? = nil
 
     // 从展开面板里拖出来时「挂在指针旁边」的参数：领头那只正好挂在指针下，一起被拖出来的几只排在两边、略微拖尾。
@@ -161,10 +164,19 @@ struct PalBehavior {
         if case .airborne = mode { return true }
         return false
     }
+    var availableForPlay: Bool {
+        guard body.grounded, !play.isPressed else { return false }
+        switch mode {
+        case .idle, .strolling, .waving, .chasing, .flinching, .pinching: return true
+        default: return false
+        }
+    }
     var isBusy: Bool {
+        if visibleCue != nil { return true }
         switch mode { case .idle, .strolling: return false; default: return true }
     }
     var canGoHome: Bool {
+        if visibleCue != nil { return false }
         switch mode {
         case .idle, .strolling, .waving, .chasing:
             return body.grounded
@@ -200,7 +212,9 @@ struct PalBehavior {
     // MARK: 输入
 
     mutating func input(_ i: PlayInput, now: Double) -> [BehaviorEvent] {
-        apply(play.handle(i), now: now, pointer: Self.point(of: i))
+        if case .down = i { pressedCue = visibleCue }
+        if case .up = i, pressedCue != nil { leaveCue(now: now) }
+        return apply(play.handle(i), now: now, pointer: Self.point(of: i))
     }
 
     private static func point(of i: PlayInput) -> CGPoint {
@@ -213,6 +227,7 @@ struct PalBehavior {
         for o in outs {
             switch o {
             case .grabbed(let at):
+                leaveCue(now: now)
                 lastInteractionTime = now
                 if case .stunned = mode { ev.append(.starsOff) }
                 mode = .held
@@ -294,10 +309,28 @@ struct PalBehavior {
         }
     }
 
+    /// Transfer the last drawn feet to physics when a partner or platform disappears.
+    private mutating func leaveCue(now: Double) {
+        pressedCue = nil
+        guard let cue = visibleCue else { return }
+        visibleCue = nil
+        body.pos.x += cue.offset.dx
+        body.pos.y += cue.offset.dy
+        if cue.offset.dy < -0.5 {
+            body.grounded = false
+            body.ledge = nil
+            body.vel = .zero
+            body.bounces = 0
+            bouncedThisFlight = false
+            mode = .airborne(thrown: false, start: now)
+        }
+    }
+
     // MARK: 每帧
 
     mutating func tick(now: Double, dt: CGFloat, pointer: PointerSample, world: PhysicsWorld,
-                       island: CGPoint, interactive: Bool = true) -> (frame: PalFrame, events: [BehaviorEvent]) {
+                       island: CGPoint, interactive: Bool = true, ensembleCue: MascotCue? = nil,
+                       allowSoloReach: Bool = true) -> (frame: PalFrame, events: [BehaviorEvent]) {
         worldWidth = world.size.width
         var ev: [BehaviorEvent] = []
         let size = bodySize
@@ -314,6 +347,31 @@ struct PalBehavior {
             }
         }
 
+        var cue: MascotCue?
+        if interactive, body.grounded, play.isPressed { cue = pressedCue }
+        if interactive, availableForPlay {
+            cue = ensembleCue
+            if cue == nil, allowSoloReach, pointer.buttons == 0 {
+                cue = soloReach.frame(pointer: pointer, feet: body.pos, size: size, agent: cfg.agent)
+            } else { soloReach = SoloReach() }
+        } else { soloReach = SoloReach() }
+        if let cue {
+            visibleCue = cue
+            mode = .idle
+            lastInteractionTime = now
+            nextStroll = now + 2
+            let duration = StageSpriteCache.clipDuration(for: cfg.agent, path: cue.path) ?? 1
+            let look = StageSpriteCache.clipContent(for: cfg.agent, path: cue.path, elapsed: cue.beat * duration)
+            let pos = CGPoint(x: body.pos.x + cue.offset.dx, y: body.pos.y + cue.offset.dy)
+            let frame = PalFrame(pos: pos, cell: cfg.cell, look: PalLook(agent: cfg.agent,
+                                 content: look?.content ?? .stand(eyeDX: 0, eyeDY: -1), flipX: cue.faceLeft))
+            lastRect = frame.bodyRect(scale: 2)
+            if let sprite = StageSpriteCache.sprite(for: frame.look) {
+                lastRect = lastRect.union(frame.layerRect(sprite: sprite, scale: 2))
+            }
+            return (frame, ev)
+        }
+        leaveCue(now: now)
         var look = PalLook(agent: cfg.agent, content: .stand(eyeDX: 0, eyeDY: 0), flipX: facingLeft, outlined: true)
         var rotation: CGFloat = 0
         var pivotTop = false
