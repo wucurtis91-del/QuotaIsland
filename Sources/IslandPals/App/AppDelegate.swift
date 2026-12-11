@@ -7,9 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let server = EventServer()
     let watcher = ClaudeDesktopWatcher()
     let workConsent = WorkConsentWatcher()
-    let codexTitles = CodexSidebarTitles(home: CodexPaths.home(
-        home: FileManager.default.homeDirectoryForCurrentUser, environment: ProcessInfo.processInfo.environment
-    ))
+    let codexTitles = CodexSidebarTitles(home: CodexSidebarTitles.home)
     let codexWork = CodexWorkWatcher()
     var island: IslandWindowController?
     var menu: StatusMenuController?

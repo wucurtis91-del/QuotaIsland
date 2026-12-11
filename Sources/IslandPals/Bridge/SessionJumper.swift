@@ -6,6 +6,7 @@ import Darwin
 enum SessionJumper {
     enum Outcome: Equatable {
         case exact(String)     // 已精确切到目标会话（附目标软件名，不含 id/标题）
+        case linkSubmitted(String) // 交出了目标会话链接，客户端尚未确认当前会话
         case appOnly(String)   // 试过定位会话但没成功，只把软件叫到了前台
         case failed(String)    // 未能打开目标软件
         case appBroughtForward(String) // 本来就没有可定位的会话（演示/占位），按预期只叫软件到前台，不提示
@@ -150,6 +151,7 @@ enum SessionJumper {
     private static func logLabel(_ outcome: Outcome) -> String {
         switch outcome {
         case .exact(let target): return "exact(\(target))"
+        case .linkSubmitted(let target): return "linkSubmitted(\(target))"
         case .appOnly(let target): return "appOnly(\(target))"
         case .failed(let target): return "failed(\(target))"
         case .appBroughtForward(let target): return "appBroughtForward(\(target))"
@@ -167,7 +169,7 @@ enum SessionJumper {
         switch s.agent {
         case .claude: return jumpClaudeDesktop(s, gen: gen)
         case .antigravity: return .done(jumpAntigravity(s))
-        case .codex: return .done(jumpCodex(s))
+        case .codex: return .done(jumpCodex(s, gen: gen))
         }
     }
 
@@ -969,20 +971,33 @@ enum SessionJumper {
         return .appOnly("Antigravity")
     }
 
-    // MARK: - Codex（静态分析得到的深链，未实测）
+    // MARK: - Codex
 
-    private static func jumpCodex(_ s: PalSession) -> Outcome {
-        let validId = s.sessionId.range(of: "^[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil
-        if validId,
+    private static func jumpCodex(_ s: PalSession, gen: Int) -> Outcome {
+        let validID = s.sessionId.range(of: "^[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil
+        var fallback = Outcome.appOnly("Codex")
+        if validID,
            !NSRunningApplication.runningApplications(withBundleIdentifier: codexBundle).isEmpty,
            let url = URL(string: "codex://threads/\(s.sessionId)"),
-           let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: codexBundle) {
-            if openURL(url, withApplicationAt: app, timeout: externalTimeout) == .opened {
-                // 真机验证通过后改回 .exact
-                return .appOnly("Codex")
-            }
+           let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: codexBundle),
+           openURL(url, withApplicationAt: app, timeout: externalTimeout) != .failed {
+            // Launch Services can accept the link before Codex finishes navigating.
+            fallback = .linkSubmitted("Codex")
+        } else if !activate(bundleIds: [codexBundle], fallbackNames: ["Codex"]) {
+            return .failed("Codex")
         }
-        return activate(bundleIds: [codexBundle], fallbackNames: ["Codex"]) ? .appOnly("Codex") : .failed("Codex")
+
+        guard AXIsProcessTrusted(),
+              CodexSidebarTitles.identifies(Set(s.codexTitleIDs), title: s.title,
+                  database: CodexSidebarTitles.home.appendingPathComponent("sqlite/codex.db")) else { return fallback }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.8
+        repeat {
+            guard currentGeneration() == gen else { return fallback }
+            if let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == codexBundle,
+               AXSidebar.focusedWindowTitle(pid: app.processIdentifier) == s.title { return .exact("Codex") }
+            Thread.sleep(forTimeInterval: 0.08)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return fallback
     }
 
     // MARK: - 终端
@@ -1232,6 +1247,16 @@ enum AXSidebar {
 
     private static func str(_ e: AXUIElement, _ a: String) -> String {
         (attr(e, a) as? String) ?? ""
+    }
+
+    static func focusedWindowTitle(pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        guard let window = attr(app, kAXFocusedWindowAttribute),
+              CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        let focused = window as! AXUIElement
+        AXUIElementSetMessagingTimeout(focused, 0.15)
+        return attr(focused, kAXTitleAttribute) as? String
     }
 
     private static func matchesURLSuffix(_ element: AXUIElement, suffix: String) -> Bool {

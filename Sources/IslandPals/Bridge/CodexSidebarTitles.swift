@@ -4,6 +4,8 @@ import SQLite3
 
 /// The desktop catalog holds the display name, including asynchronous renames.
 final class CodexSidebarTitles {
+    static let home = CodexPaths.home(home: FileManager.default.homeDirectoryForCurrentUser,
+                                      environment: ProcessInfo.processInfo.environment)
     private let database: URL
     private let index: URL
     // Accessed only on the reader queue. The index is an append-only list of renames.
@@ -57,6 +59,32 @@ final class CodexSidebarTitles {
             names[entry.id] = title.isEmpty || CodexCardPrompt.isBoilerplate(title) ? nil : title
         }
         return names
+    }
+
+    /// A window title can confirm a jump only when every matching catalog row belongs
+    /// to the target conversation. Two chats can have exactly the same display name.
+    static func identifies(_ ids: Set<String>, title: String, database: URL) -> Bool {
+        guard !ids.isEmpty, !title.isEmpty else { return false }
+        var db: OpaquePointer?
+        let status = sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READONLY, nil)
+        defer { sqlite3_close(db) }
+        guard status == SQLITE_OK else { return false }
+        let sql = "SELECT DISTINCT thread_id FROM local_thread_catalog WHERE display_title = ? AND missing_candidate = 0"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        return title.withCString { text in
+            guard sqlite3_bind_text(stmt, 1, text, -1, nil) == SQLITE_OK else { return false }
+            defer { sqlite3_clear_bindings(stmt) }
+            var row = sqlite3_step(stmt)
+            var found = false
+            while row == SQLITE_ROW {
+                guard let id = sqlite3_column_text(stmt, 0), ids.contains(String(cString: id)) else { return false }
+                found = true
+                row = sqlite3_step(stmt)
+            }
+            return found && row == SQLITE_DONE
+        }
     }
 
     static func read(_ ids: Set<String>, database: URL) -> [String: String] {

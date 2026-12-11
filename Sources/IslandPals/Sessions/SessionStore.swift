@@ -398,7 +398,7 @@ final class SessionStore: ObservableObject {
 
     private func handleJumpOutcome(_ outcome: SessionJumper.Outcome, for session: PalSession) {
         switch outcome {
-        case .exact:
+        case .exact, .linkSubmitted:
             clearJumpNotice()
         case .appBroughtForward:
             // 本来就没有可定位的会话（演示/占位卡片），叫到前台就是预期结果，不提示
