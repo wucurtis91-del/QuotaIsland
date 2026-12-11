@@ -74,13 +74,13 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     private static let hoverMinTravel: CGFloat = 4
 
     private var ourIslandActive: Bool {
-        !store.visibleSessions.isEmpty || store.burst != nil || store.pendingRequest != nil
+        !store.visibleSessions.isEmpty || store.displayedBurst != nil || store.pendingRequest != nil
     }
     private var shouldShowPanel: Bool { ourIslandActive || model.peek || model.pinned || store.jumpNotice != nil }
     /// 只有弹窗可交互 AND 鼠标此刻真的落在可见卡片矩形内时，才关闭鼠标穿透；
     /// 鼠标在卡片外的任何地方，透明大窗口 100% 穿透，绝不挡住桌面和其他应用的点击！
     private var panelCanAcceptClicks: Bool {
-        model.peek || model.pinned || store.pendingRequest != nil || store.burst != nil
+        model.peek || model.pinned || store.pendingRequest != nil || store.displayedBurst != nil
     }
 
     private func updateMousePassthrough(local: CGPoint? = nil) {
@@ -249,7 +249,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
 
         store.$sessions
             .combineLatest(
-                store.$burst,
+                store.$workConsentCard.combineLatest(store.$burst).map { $0 ?? $1 },
                 model.$peek.removeDuplicates().combineLatest(model.$pinned.removeDuplicates()),
                 store.$pendingRequest
             )
@@ -268,7 +268,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
                         if self.model.peek { self.model.peek = false }
                         if self.model.pinned { self.model.pinned = false }
                     }
-                    if self.model.peek || self.model.pinned || self.store.burst != nil || req != nil || !active {
+                    if self.model.peek || self.model.pinned || self.store.displayedBurst != nil || req != nil || !active {
                         self.escapeDirector?.abort("island expanded or hidden")
                     }
                     if !self.model.peek && !self.model.pinned && !self.model.mascotSelection.isEmpty {
@@ -396,7 +396,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         if panel.allowKey != wantsKey { panel.allowKey = wantsKey }
         // 卡片 / 提问面板收起了：面板还拿着键盘的话真正交出去，后面打的字才回到原来的应用。
         if !wantsKey { giveUpKey() }
-        if model.pinned || store.burst != nil || store.pendingRequest != nil || !Settings.shared.hoverPeek {
+        if model.pinned || store.displayedBurst != nil || store.pendingRequest != nil || !Settings.shared.hoverPeek {
             cancelHoverTimers()
         }
         updateMousePassthrough()
@@ -591,7 +591,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             cancelHoverTimers()
             return
         }
-        guard Settings.shared.hoverPeek, store.burst == nil, store.pendingRequest == nil else {
+        guard Settings.shared.hoverPeek, store.displayedBurst == nil, store.pendingRequest == nil else {
             if model.peek { model.peek = false }
             cancelHoverTimers()
             return
@@ -646,7 +646,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
                           !self.islandDragging, !(self.dragOut?.isCarrying ?? false),
                           !self.model.peek, !self.model.pinned,
                           Settings.shared.hoverPeek,
-                          self.store.burst == nil, self.store.pendingRequest == nil else { return }
+                          self.store.displayedBurst == nil, self.store.pendingRequest == nil else { return }
                     let cur = self.model.layout(store: self.store, monitor: MonitorHub.shared)
                     let stillInside = self.interactionZones(for: cur).contains { $0.contains(self.mouseLocal()) }
                     if stillInside {
@@ -788,7 +788,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     /// 刚从岛上拎起来时指针本来就在岛上，要先离开一次才算「靠近」。悬停展开关掉时也不自动展开（放回去照样算）。
     private func updateCarrySpring() {
         guard let dragOut, dragOut.isCarrying, !model.pinned, Settings.shared.hoverPeek,
-              store.burst == nil, store.pendingRequest == nil else {
+              store.displayedBurst == nil, store.pendingRequest == nil else {
             if !(dragOut?.isCarrying ?? false) { springArmed = false }
             springWork?.cancel()
             springWork = nil
@@ -957,7 +957,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     /// 把岛上那只（收起态或展开面板顶栏）直接拎出岛。⌘ 选中了它，选中的任务行那几只也一起出去。
     /// 返回 false：现在拎不了（审批卡在岛上、它已经在外面了……）。
     private func startIslandDragOut(agent: AgentKind, near local: CGPoint) -> Bool {
-        guard store.pendingRequest == nil, store.burst == nil,
+        guard store.pendingRequest == nil, store.displayedBurst == nil,
               let sv = PixelStageView.primaryStageView,
               let key = islandSessionKey(agent: agent, near: local, stage: sv),
               let box = sv.screenMascotBox(forSession: key, agent: agent) else { return false }
@@ -1004,7 +1004,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             return StageMascotBox(agent: agent, rect: rect, cell: DragOutDirector.tileCell, displayID: displayID)
         }
         // 收起态：回到岛上它自己的位置；岛样式只画第一只，没画出来的回到岛上那只旁边
-        guard model.presented, store.burst == nil, store.pendingRequest == nil,
+        guard model.presented, store.displayedBurst == nil, store.pendingRequest == nil,
               let sv = PixelStageView.primaryStageView else { return nil }
         return sv.screenMascotBox(forSession: key, agent: agent) ?? sv.anyScreenMascotBox(agent: agent)
     }
@@ -1101,7 +1101,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         model.presented
             && !model.peek
             && !model.pinned
-            && store.burst == nil
+            && store.displayedBurst == nil
             && store.pendingRequest == nil
             && !store.visibleSessions.isEmpty
             && !(dragOut?.isActive ?? false)

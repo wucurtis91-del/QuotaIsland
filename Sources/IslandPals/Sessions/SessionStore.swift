@@ -17,6 +17,27 @@ final class SessionStore: ObservableObject {
         if recentEvents.count > 60 { recentEvents.removeLast() }
     }
     @Published private(set) var burst: Burst?
+    @Published private(set) var workConsentCard: Burst?
+    var displayedBurst: Burst? { (settings.isEnabled(.codex) ? workConsentCard : nil) ?? burst }
+
+    func updateWorkConsent(_ notice: WorkConsentNotice?) {
+        guard let notice else {
+            if let old = workConsentCard {
+                workConsentCard = nil
+                // Resume any ordinary announcement that the permission card covered.
+                if var paused = burst {
+                    paused.start = paused.start.addingTimeInterval(Date().timeIntervalSince(max(paused.start, old.start)))
+                    burst = paused
+                }
+            }
+            return
+        }
+        let title = L("等待授权", "Permission needed") + " · " + notice.connector
+        let subtitle = notice.tool ?? L("ChatGPT 正在等待你的选择", "ChatGPT is waiting for your choice")
+        guard workConsentCard?.title != title || workConsentCard?.subtitle != subtitle else { return }
+        workConsentCard = Burst(kind: .waiting, agent: .codex, title: title, subtitle: subtitle,
+                                duration: .infinity, jumpLabel: L("去 ChatGPT 处理", "Open ChatGPT"), isWorkConsent: true)
+    }
     @Published private(set) var pops: [Pop] = []
     /// 当前需要用户在小窗里回复的 Grill / 选择 / 权限确认请求。
     @Published private(set) var pendingRequest: PendingRequest? {
@@ -301,6 +322,11 @@ final class SessionStore: ObservableObject {
 
     /// 点击完成/提醒动画卡片，一键跳回对应原会话并立刻收起动画。
     func jumpToBurst(_ b: Burst) {
+        if b.isWorkConsent {
+            guard workConsentCard?.id == b.id else { return }
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").first?.activate()
+            return
+        }
         let target = b.sourceSession ?? PalSession(
             key: "\(b.agent.rawValue):burst",
             agent: b.agent,
@@ -1321,7 +1347,7 @@ final class SessionStore: ObservableObject {
 
     private func tick() {
         let now = Date()
-        if let b = burst, now.timeIntervalSince(b.start) > b.duration {
+        if workConsentCard == nil || !settings.isEnabled(.codex), let b = burst, now.timeIntervalSince(b.start) > b.duration {
             if queue.isEmpty { burst = nil } else { present(queue.removeFirst(), at: now) }
         }
         if !pops.isEmpty { pops.removeAll { now.timeIntervalSince($0.start) > 1.6 } }

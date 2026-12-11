@@ -70,6 +70,10 @@ scripts/build.sh --install                     # 编译、装到 /Applications/I
 scripts/build.sh --dmg                         # 另外生成 DMG 安装镜像
 ```
 
+### ChatGPT 连接器授权提醒
+
+在「偏好设置 → AI → ChatGPT 应用授权」查看识别状态。开启后，QuotaIsland 借助 macOS 辅助功能读取 ChatGPT 窗口中的授权标题和允许、拒绝按钮。遇到 GitHub 等连接器请求时，岛会显示连接器名以及客户端提供的工具名。点击卡片可回到 ChatGPT 作出选择。授权卡消失后，岛会收起提醒。若设置页提示需要权限，请在「系统设置 → 隐私与安全性 → 辅助功能」中启用 QuotaIsland。
+
 ### 接入各家 AI
 
 App 要靠钩子（hooks）知道各家 agent 在做什么、什么时候等你批准。最简单的办法是在 App 里点：**偏好设置 › AI › 接入**，每家一行，显示接入了没有，点「接入」或右上角「一键接入全部」就行。

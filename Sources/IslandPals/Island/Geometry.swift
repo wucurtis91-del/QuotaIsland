@@ -457,7 +457,7 @@ final class IslandModel: ObservableObject {
             geo: geo,
             settings: settings,
             sessions: n,
-            hasBurst: store.burst != nil,
+            hasBurst: store.displayedBurst != nil,
             peek: peek || pinned,
             peekHeight: ps.height,
             peekWidth: ps.width,

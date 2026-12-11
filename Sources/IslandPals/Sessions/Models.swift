@@ -144,6 +144,7 @@ struct Burst: Identifiable, Equatable {
     /// 生日彩蛋卡片标记（复用 .hello 三只同台，不新增 BurstKind）。
     var isBirthday: Bool = false
     var animationVariant: Int = 0
+    var isWorkConsent = false
 }
 
 enum PopKind { case step, commit }

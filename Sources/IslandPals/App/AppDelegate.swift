@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let server = EventServer()
     let watcher = ClaudeDesktopWatcher()
     let workerMonitor = CodexWorkerMonitor()
+    let workConsent = WorkConsentWatcher()
     let codexWork = CodexWorkWatcher()
     var island: IslandWindowController?
     var menu: StatusMenuController?
@@ -43,6 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcher.start()
         codexWork.onUpdate = { [weak self] turns, completed in self?.store.updateWorkTurns(turns, completed: completed) }
         codexWork.start()
+        workConsent.onChange = { [weak self] in self?.store.updateWorkConsent($0) }
+        workConsent.start()
         workerMonitor.start(store: store)
 
         server.onEvent = { [weak self] e in

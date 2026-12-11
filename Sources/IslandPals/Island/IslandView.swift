@@ -321,7 +321,7 @@ struct IslandView: View {
             case .hidden, .compact:
                 EmptyView()
             case .expanded:
-                if let b = store.burst {
+                if let b = store.displayedBurst {
                     BurstView(burst: b, mood: monitor.mood(for: b.agent)) {
                         store.jumpToBurst(b)
                     }
@@ -358,7 +358,7 @@ struct IslandView: View {
 
     private func activeRimAccent(_ L: IslandLayout) -> Color? {
         if L.mode == .reply { return MascotRenderer.red }
-        if L.mode == .expanded, let b = store.burst {
+        if L.mode == .expanded, let b = store.displayedBurst {
             switch b.kind {
             case .waiting, .error: return MascotRenderer.red
             case .done: return b.agent.accent

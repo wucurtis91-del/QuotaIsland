@@ -4,7 +4,7 @@ import SwiftUI
 
 // MARK: - 表单共用部件
 
-private struct NightGroupTitle: View {
+struct NightGroupTitle: View {
     let icon: [String]
     let title: String
     var trailing: String? = nil
@@ -42,7 +42,7 @@ private struct NightGroupTitle: View {
     }
 }
 
-private struct NightFormRow<Control: View>: View {
+struct NightFormRow<Control: View>: View {
     let title: String
     var sub: String? = nil
     var last: Bool = false
@@ -131,7 +131,7 @@ private struct NightPopUpMenu<Item: Hashable>: View {
     }
 }
 
-private struct NightActionButton: View {
+struct NightActionButton: View {
     let title: String
     let action: () -> Void
 

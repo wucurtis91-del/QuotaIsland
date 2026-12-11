@@ -182,6 +182,7 @@ struct SettingsRootView: View {
                     SettingsPageScrollContainer(defaultScrollable: false) {
                         VStack(alignment: .leading, spacing: 18) {
                             AgentsTabView()
+                            WorkConsentSettings()
                             SessionEventHistory(store: store)
                         }
                     }
