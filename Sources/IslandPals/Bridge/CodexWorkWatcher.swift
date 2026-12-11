@@ -6,8 +6,22 @@ struct CodexWorkTurns {
     struct Turn {
         let started: Date
         var ids: Set<String>
+        let renderer: String?
+        var possibleCompletion: Date?
     }
     private(set) var turns: [String: Turn] = [:]
+    struct Completion {
+        let key: String
+        let turn: Turn
+        let date: Date
+    }
+    private(set) var completions: [Completion] = []
+
+    mutating func drainCompletions() -> [Completion] {
+        defer { completions.removeAll() }
+        return completions
+    }
+
     private let clock: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -18,10 +32,13 @@ struct CodexWorkTurns {
         let fields = line.split(separator: " ")
         guard fields.count >= 6, fields[1] == "info",
               let date = clock.date(from: String(fields[0])), date >= since else { return }
-        func id(_ key: String) -> String? {
+        func field(_ key: String) -> String? {
             let prefix = key + "="
             guard let field = fields.first(where: { $0.hasPrefix(prefix) }) else { return nil }
-            let raw = String(field.dropFirst(prefix.count))
+            return String(field.dropFirst(prefix.count))
+        }
+        func id(_ key: String) -> String? {
+            guard let raw = field(key) else { return nil }
             let parts = raw.split(separator: ":", omittingEmptySubsequences: false)
             guard parts.count == 1 || (parts.count == 2 && ["client-new-thread", "local-chatgpt"].contains(parts[0])),
                   let last = parts.last, UUID(uuidString: String(last)) != nil else { return nil }
@@ -32,16 +49,36 @@ struct CodexWorkTurns {
         switch message {
         case route + "prepared local Work session route":
             guard let key = id("conversationId") else { return }
-            turns[key] = Turn(started: date, ids: [key])
+            if turns[key] == nil {
+                turns[key] = Turn(started: date, ids: [key], renderer: field("ownerWebContentsId"))
+            }
         case route + "reassigned browser use route", route + "bound local Work Codex session route":
             let bound = message.hasPrefix(route + "bound")
             guard let old = id(bound ? "browserConversationId" : "sourceConversationId"),
                   let new = id(bound ? "conversationId" : "targetConversationId"),
                   let key = turns.first(where: { $0.value.ids.contains(old) })?.key else { return }
             turns[key]?.ids.insert(new)
-        case route + "canceled local Work session route", "[electron-message-handler] [desktop-notifications] received turn-complete":
+        case "[electron-message-handler] [desktop-notifications] received turn-complete":
             guard let ended = id("conversationId") else { return }
-            turns = turns.filter { !$0.value.ids.contains(ended) }
+            if let key = turns.first(where: { $0.value.ids.contains(ended) })?.key,
+               let turn = turns.removeValue(forKey: key) {
+                completions.append(Completion(key: key, turn: turn, date: date))
+            } else if let renderer = field("rendererWebContentsId") {
+                // The desktop can omit the final route binding. Require both a completion
+                // in the same renderer and teardown of that specific local route.
+                let candidates = turns.filter { $0.value.renderer == renderer }
+                if candidates.count == 1, let (key, candidate) = candidates.first,
+                   candidate.ids.allSatisfy({ $0.contains(":") }) {
+                    turns[key]?.possibleCompletion = date
+                }
+            }
+        case route + "canceled local Work session route":
+            guard let ended = id("conversationId"),
+                  let key = turns.first(where: { $0.value.ids.contains(ended) })?.key,
+                  let turn = turns.removeValue(forKey: key) else { return }
+            if let end = turn.possibleCompletion, (0...2).contains(date.timeIntervalSince(end)) {
+                completions.append(Completion(key: key, turn: turn, date: end))
+            }
         default: break
         }
     }
@@ -70,7 +107,8 @@ final class CodexWorkWatcher {
         f.dateFormat = "yyyy/MM/dd"
         return f
     }()
-    var onUpdate: (([String: CodexWorkTurns.Turn]) -> Void)?
+    private let launched = Date()
+    var onUpdate: (([String: CodexWorkTurns.Turn], [CodexWorkTurns.Completion]) -> Void)?
 
     func start() {
         let source = DispatchSource.makeTimerSource(queue: queue)
@@ -80,9 +118,25 @@ final class CodexWorkWatcher {
         source.resume()
     }
 
+    // LaunchServices can temporarily return no applications even while the main
+    // desktop process is writing logs. Chromium records its owner in this lock.
+    static func desktopPID() -> pid_t? {
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").first {
+            return app.processIdentifier
+        }
+        let lock = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Codex/SingletonLock")
+        guard let owner = try? FileManager.default.destinationOfSymbolicLink(atPath: lock.path),
+              let dash = owner.lastIndex(of: "-"),
+              owner[..<dash] == ProcessInfo.processInfo.hostName,
+              let pid = pid_t(owner[owner.index(after: dash)...]), pid > 1,
+              kill(pid, 0) == 0 || errno == EPERM else { return nil }
+        return pid
+    }
+
     private func poll() {
         let now = Date()
-        let current = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").first?.processIdentifier
+        let current = Self.desktopPID()
         if now >= nextConfigCheck {
             enabled = HookInstaller.shared.status(.codex).state == .current
             nextConfigCheck = now.addingTimeInterval(10)
@@ -111,9 +165,10 @@ final class CodexWorkWatcher {
             let start = sorted.firstIndex { $0.0 == file } ?? 0
             for (url, _) in sorted.dropFirst(start) { read(url, since: cutoff) }
         }
-        if wasActive || !turns.turns.isEmpty {
+        let completed = turns.drainCompletions().filter { $0.date >= launched }
+        if wasActive || !turns.turns.isEmpty || !completed.isEmpty {
             let snapshot = turns.turns
-            DispatchQueue.main.async { [weak self] in self?.onUpdate?(snapshot) }
+            DispatchQueue.main.async { [weak self] in self?.onUpdate?(snapshot, completed) }
         }
     }
 

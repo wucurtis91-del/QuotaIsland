@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         server.onExpire = { [weak self] reqId, hungUp in self?.store.requestExpired(reqId, hungUp: hungUp) }
         watcher.onArchived = { [weak self] title, cli in self?.store.archived(title: title, cliSession: cli) }
         watcher.start()
-        codexWork.onUpdate = { [weak self] turns in self?.store.updateWorkTurns(turns) }
+        codexWork.onUpdate = { [weak self] turns, completed in self?.store.updateWorkTurns(turns, completed: completed) }
         codexWork.start()
 
         server.onEvent = { [weak self] e in

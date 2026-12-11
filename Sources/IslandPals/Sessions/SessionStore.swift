@@ -626,14 +626,11 @@ final class SessionStore: ObservableObject {
 
     // MARK: - 事件入口
 
-    func updateWorkTurns(_ turns: [String: CodexWorkTurns.Turn]) {
+    func updateWorkTurns(_ turns: [String: CodexWorkTurns.Turn], completed: [CodexWorkTurns.Completion]) {
         let prefix = "work-mode:"
         let native = Set(sessions.filter { $0.agent == .codex && !$0.sessionId.hasPrefix(prefix) }.map(\.sessionId))
         let visible = turns.filter { $0.value.ids.isDisjoint(with: native) }
-        for s in sessions where s.agent == .codex && s.sessionId.hasPrefix(prefix) {
-            if visible[String(s.sessionId.dropFirst(prefix.count))] == nil { remove(s.key) }
-        }
-        for (id, turn) in visible {
+        func show(_ id: String, _ turn: CodexWorkTurns.Turn) -> String {
             let sid = prefix + id
             let key = "codex:" + sid
             if let s = sessions.first(where: { $0.key == key }) {
@@ -641,7 +638,22 @@ final class SessionStore: ObservableObject {
             } else {
                 _ = ensure(key, .codex, sid, ["hostBundle": "com.openai.codex"])
                 update(key) { $0.title = "Codex Work Mode"; $0.startedAt = turn.started }
+                if let i = sessions.firstIndex(where: { $0.key == key }), i > 0 {
+                    sessions.insert(sessions.remove(at: i), at: 0)
+                }
             }
+            return key
+        }
+        for end in completed where end.turn.ids.isDisjoint(with: native) {
+            if finished.contains(where: { end.turn.ids.contains($0.session.sessionId) && $0.finishedAt >= end.turn.started }) { continue }
+            let key = show(end.key, end.turn)
+            finish(key, agent: .codex, failed: false)
+        }
+        for s in sessions where s.agent == .codex && s.sessionId.hasPrefix(prefix) {
+            if visible[String(s.sessionId.dropFirst(prefix.count))] == nil { remove(s.key) }
+        }
+        for (id, turn) in visible.sorted(by: { $0.value.started < $1.value.started }) {
+            _ = show(id, turn)
         }
     }
 
