@@ -200,6 +200,9 @@ struct PendingRequest: Identifiable, Equatable {
     /// 钩子一直卡着那家 AI，它自己的框要等钩子回话才出来（Codex 的批准和提问、Antigravity、PreToolUse 拦下的提问）。
     /// 这种不能收着；卡片已经在岛上了，你又去看那个会话时就交回给它，让它自己的框出来（见 SessionStore.releaseBlockingInView）。
     var blocksHost: Bool = false
+    /// 只能在那家 AI 自己的框里批准：钩子回「允许」它不认，只认「拒绝」（Claude 的「使用软件」授权这类，见 Approvals.claudeNeedsHostApproval）。
+    /// 卡片上不给「允许」，给「去 Claude 里批准」（跳过去，卡片先收着）和「拒绝」。
+    var hostOnly: Bool = false
 }
 
 /// 审批卡片上要给你看的东西。都来自钩子当场传来的工具参数，只在内存里。
@@ -214,6 +217,8 @@ struct ApprovalDetail: Equatable {
     var patch: String?
     var url: String?
     var args: String?
+    /// 要用哪些软件（Claude 的「使用软件」授权 request_access 带的 apps）。
+    var apps: [String] = []
     /// Claude Code 给的「以后都允许」建议（原样带回 updatedPermissions）。
     var suggestions: [PermissionSuggestion] = []
     /// 高风险时的一句话原因（比如「会强制删除文件」）；nil 表示没看出风险。
@@ -224,7 +229,7 @@ struct ApprovalDetail: Equatable {
     var truncated: Bool = false
 
     var isEmpty: Bool {
-        command == nil && path == nil && patch == nil && url == nil && args == nil && description == nil
+        command == nil && path == nil && patch == nil && url == nil && args == nil && description == nil && apps.isEmpty
     }
 }
 

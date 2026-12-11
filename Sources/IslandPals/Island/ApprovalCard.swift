@@ -146,6 +146,9 @@ struct ApprovalCardBody: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        } else if !d.apps.isEmpty {
+            Text(ApprovalMetrics.appsLine(d.apps)).font(ApprovalMetrics.appsFont).foregroundStyle(Pal.ink)
+                .lineLimit(ApprovalMetrics.shortMaxLines)
         } else if let url = d.url {
             Text(url).font(ApprovalMetrics.mono).foregroundStyle(Pal.ink)
                 .lineLimit(ApprovalMetrics.shortMaxLines).textSelection(.enabled)
@@ -216,9 +219,18 @@ struct ApprovalCardBody: View {
     private var buttons: some View {
         PalGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
-                choiceButton(L("允许本次", "Allow Once"), emphasized: !risky, shortcut: risky ? nil : "⌥⌘↩",
-                             shortcutLive: live(.allow)) { submit(.allowOnce) }
-                    .keyboardShortcut(risky ? nil : KeyboardShortcut(.return, modifiers: [.command, .option]))
+                if request.hostOnly {
+                    // Claude 不认钩子对这种请求的「允许」：主按钮带你去它自己的框里点
+                    choiceButton(L("去 \(request.agent.displayName) 里批准", "Approve in \(request.agent.displayName)"),
+                                 emphasized: true, shortcut: "⌥⌘↩", shortcutLive: live(.allow)) {
+                        if !keyboardSubmitBlocked { store.approveInHost(id: request.id) }
+                    }
+                    .keyboardShortcut(KeyboardShortcut(.return, modifiers: [.command, .option]))
+                } else {
+                    choiceButton(L("允许本次", "Allow Once"), emphasized: !risky, shortcut: risky ? nil : "⌥⌘↩",
+                                 shortcutLive: live(.allow)) { submit(.allowOnce) }
+                        .keyboardShortcut(risky ? nil : KeyboardShortcut(.return, modifiers: [.command, .option]))
+                }
                 if request.alwaysAllowLabel != nil {
                     choiceButton(L("总是允许", "Always Allow"), emphasized: false) { submit(.allowAlways) }
                 }
@@ -248,7 +260,11 @@ struct ApprovalCardBody: View {
         switch action {
         case .allow:
             guard !risky, age >= (store.arrivedUnseen(request.id) ? 2.0 : 0.8) else { return }
-            store.submitApproval(.allowOnce, for: request.id)
+            if request.hostOnly {
+                store.approveInHost(id: request.id)
+            } else {
+                store.submitApproval(.allowOnce, for: request.id)
+            }
         case .deny:
             guard age >= 0.4 else { return }
             let t = denyNote.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -306,6 +322,11 @@ struct ApprovalCardBody: View {
                 Text(L("总是允许：", "Always: ") + label)
                     .lineLimit(1)
                     .truncationMode(.middle)
+            } else if request.hostOnly {
+                Text(L("这类授权 \(request.agent.displayName) 只认它自己窗口里的点击，岛上只能拒绝",
+                       "\(request.agent.displayName) only takes this grant in its own window; you can deny here"))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             } else if request.agent == .codex {
                 Text(L("Codex 的钩子只支持允许本次或拒绝", "Codex hooks support Allow Once or Deny only"))
                     .lineLimit(1)
@@ -359,10 +380,13 @@ enum ApprovalMetrics {
     static let pathFont = Font.system(size: 11, weight: .medium, design: .monospaced)
     static let descFont = Pal.label(11.5)
     static let placeFont = Pal.micro()
+    /// 「使用软件」授权里的软件名：系统字，比说明大一号。
+    static let appsFont = Pal.title(13)
     static var monoNS: NSFont { .monospacedSystemFont(ofSize: 11.5, weight: .regular) }
     static var pathNS: NSFont { .monospacedSystemFont(ofSize: 11, weight: .medium) }
     static var descNS: NSFont { .systemFont(ofSize: 11.5, weight: .medium) }
     static var placeNS: NSFont { .systemFont(ofSize: 10, weight: .regular) }
+    static var appsNS: NSFont { .systemFont(ofSize: 13, weight: .semibold) }
 
     static let gap: CGFloat = 8
     /// 详情卡片里各行之间的距离。
@@ -414,6 +438,8 @@ enum ApprovalMetrics {
     static func patchLines(_ s: String) -> [String] {
         s.split(separator: "\n", omittingEmptySubsequences: false).prefix(patchMaxLines).map(String.init)
     }
+
+    static func appsLine(_ apps: [String]) -> String { apps.joined(separator: L("、", ", ")) }
 
     static func placeLine(_ d: ApprovalDetail) -> String? {
         var parts: [String] = []
@@ -471,6 +497,9 @@ enum ApprovalMetrics {
         } else if let c = d.command {
             content = max(monoLine, textHeight(c, mono, width: w))
             block = min(content, CGFloat(commandMax) * monoLine)
+        } else if !d.apps.isEmpty {
+            let line = lineHeight(appsNS)
+            block = min(max(line, textHeight(appsLine(d.apps), appsNS, width: w)), CGFloat(shortMaxLines) * line); content = block
         } else if let u = d.url {
             block = min(max(monoLine, textHeight(u, mono, width: w)), CGFloat(shortMaxLines) * monoLine); content = block
         } else if d.path != nil {

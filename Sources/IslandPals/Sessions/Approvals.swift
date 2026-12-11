@@ -18,6 +18,9 @@ enum Approvals {
             command: s("command"), description: s("description"), cwd: s("cwd"), path: s("path"),
             oldText: a["oldText"] as? String, newText: a["newText"] as? String,
             editCount: a["editCount"] as? Int, patch: s("patch"), url: s("url"), args: s("args"))
+        if let apps = a["apps"] as? [String] {
+            d.apps = apps.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
         if agent == .claude, let raw = a["suggestions"] as? [[String: Any]] {
             d.suggestions = raw.compactMap { obj in
                 guard let label = suggestionLabel(obj),
@@ -37,10 +40,35 @@ enum Approvals {
         return d.isEmpty && d.suggestions.isEmpty ? nil : d
     }
 
+    // MARK: 只能在 Claude 自己框里批准的工具
+
+    /// Claude Code 对标了「必须本人确认」（MCP 工具的 _meta 里 anthropic/requiresUserInteraction）的工具：
+    /// PermissionRequest 钩子回「允许」它直接丢掉、照样等它自己的框（2.1.335 里 pqn / Xbt 遇到 GBo() 就不认钩子的允许），
+    /// 只认「拒绝」。桌面版里这样标的、在本机会话里会弹框的有：computer-use 的 request_access（使用软件授权）、
+    /// request_full_control（接管整个屏幕），内置浏览器的 request_access（让它用一个网站）。
+    /// 钩子收到的内容里没有这个标记，只能按名字认。以后见到新的：绕过权限模式下 main.log 里还在
+    /// 「Emitted tool permission request … for <工具>」、而且你在岛上点了允许还得回 Claude 点的，加到这里。
+    /// 不算：request_directory（绕过权限模式下不问）、AskUserQuestion（带上答案的允许它认）。
+    static let claudeHostOnlyTools: Set<String> = [
+        "mcp__computer-use__request_access",
+        "mcp__computer-use__request_full_control",
+        "mcp__claude_browser__request_access",
+    ]
+
+    static func claudeNeedsHostApproval(tool: String?) -> Bool {
+        guard let tool, !tool.isEmpty else { return false }
+        return claudeHostOnlyTools.contains(tool.lowercased())
+    }
+
     /// 卡片标题：说清楚它要干什么。
     static func title(agent: AgentKind, tool: String?, detail: ApprovalDetail?) -> String {
         let who = agent.displayName
         let t = (tool ?? "").lowercased()
+        if agent == .claude, claudeNeedsHostApproval(tool: tool) {
+            if t.hasSuffix("__request_full_control") { return L("\(who) 要接管整个屏幕", "\(who) wants full-screen control") }
+            if t.hasPrefix("mcp__computer-use__") { return L("\(who) 要用软件", "\(who) wants to use apps") }
+            return L("\(who) 要用这个网站", "\(who) wants to use this site")
+        }
         if let d = detail {
             if d.patch != nil || d.oldText != nil || d.newText != nil
                 || ["edit", "write", "multiedit", "notebookedit", "apply_patch"].contains(t) {
@@ -470,7 +498,7 @@ enum Approvals {
 extension PendingRequest {
     /// 「总是允许」按钮下面那行说明；nil 表示这条不能总是允许（Codex 的钩子不支持、高风险命令不给）。
     var alwaysAllowLabel: String? {
-        guard kind == .permission, let d = approval, d.risk == nil else { return nil }
+        guard kind == .permission, !hostOnly, let d = approval, d.risk == nil else { return nil }
         switch agent {
         case .claude:
             return d.suggestions.first?.label

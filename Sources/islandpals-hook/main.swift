@@ -379,8 +379,13 @@ if isApprovalEvent {
         }
     }
     if let v = input["url"] as? String, !v.isEmpty { d["url"] = clip(v, 400) }
+    // Claude 的「使用软件」授权（computer-use 的 request_access）：要用哪些软件
+    if let apps = input["apps"] as? [String] {
+        let names = apps.map { oneLine($0, 40) }.filter { !$0.isEmpty }
+        if !names.isEmpty { d["apps"] = Array(names.prefix(8)) }
+    }
     // 别的工具（MCP 等）：把参数压成一行 JSON 给你看
-    if d["command"] == nil && d["path"] == nil && d["patch"] == nil && d["url"] == nil && !input.isEmpty,
+    if d["command"] == nil && d["path"] == nil && d["patch"] == nil && d["url"] == nil && d["apps"] == nil && !input.isEmpty,
        let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]),
        let text = String(data: data, encoding: .utf8) {
         d["args"] = clip(text, 600)

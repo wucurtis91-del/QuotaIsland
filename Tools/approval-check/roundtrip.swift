@@ -102,6 +102,18 @@ DispatchQueue.global().async {
     t = roundTrip(claudeArgs, claudePR, reply: ["action": "passthrough"])
     check(t.out.isEmpty, "Claude 放行 → 不打印，交回它自己的对话框")
 
+    // Claude「使用软件」授权：软件名单独带到岛上（不压成 JSON）；去 Claude 里批准时钩子不打印，岛上拒绝照样能拒
+    let cuPR: [String: Any] = ["session_id": "rt-claude", "hook_event_name": "PermissionRequest",
+                               "tool_name": "mcp__computer-use__request_access",
+                               "tool_input": ["apps": ["ChatGPT", "Finder"], "reason": "点检查更新"], "cwd": "/tmp/proj"]
+    t = roundTrip(claudeArgs, cuPR, reply: ["action": "passthrough"])
+    let cuApproval = t.event?["approval"] as? [String: Any]
+    check(cuApproval?["apps"] as? [String] == ["ChatGPT", "Finder"] && cuApproval?["args"] == nil
+          && cuApproval?["description"] as? String == "点检查更新", "使用软件授权 → 软件名和理由带到岛上")
+    check(t.out.isEmpty, "使用软件授权去 Claude 里批准 → 钩子不打印，Claude 自己的框照常等你")
+    t = roundTrip(claudeArgs, cuPR, reply: ["action": "deny"])
+    check(decision(t.out)?["behavior"] as? String == "deny", "使用软件授权在岛上拒绝 → behavior deny")
+
     // Claude：AskUserQuestion 走 PermissionRequest，在岛上答了 → allow + updatedInput（原样带 questions，answers 用原文）
     let longLabel = "选这个：" + String(repeating: "很长的选项说明", count: 12)
     let askInput: [String: Any] = ["questions": [

@@ -39,8 +39,8 @@ if [[ -d "Resources/Mascots" ]]; then
   cp Resources/Mascots/*.json "$APP/Contents/Resources/Mascots/"
 fi
 
-VERSION="0.3.1"
-BUILD="77"
+VERSION="0.3.2"
+BUILD="78"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

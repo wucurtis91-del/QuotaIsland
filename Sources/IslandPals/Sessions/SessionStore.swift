@@ -326,6 +326,24 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// 「去 Claude 里批准」：只能在 Claude 自己框里批的请求（hostOnly），跳到那个会话。
+    /// 能收着的卡片收起来、钩子接着等：你在 Claude 里答了，读它的日志收掉；没答就离开了，再弹回岛上。
+    /// 跳过去要一会儿，先给 2.5 秒，这段时间里还没看到那个会话也不弹回来（跳失败了过一会儿会弹回来）。
+    /// - Parameter id: 点的是哪一张卡片；已经换成别的卡就不作数。
+    func approveInHost(id: String) {
+        guard let req = pendingRequest, req.id == id, req.kind == .permission, req.hostOnly, !cardJustSwapped else { return }
+        let target = sessions.first(where: { $0.key == req.sessionKey }) ?? req.session
+        guard req.holdable, req.canReplyDirectly, let target else {
+            jumpToPendingRequest()
+            return
+        }
+        outOfViewSince[req.id] = ProcessInfo.processInfo.systemUptime + 2.5
+        dormantRequests.append(req)
+        advancePendingRequest(byUser: true)
+        performJump(target)
+        updateHostPoll()
+    }
+
     private func performJump(_ session: PalSession, onOutcome: ((SessionJumper.Outcome) -> Void)? = nil) {
         jumpSeq += 1
         let seq = jumpSeq
@@ -416,6 +434,11 @@ final class SessionStore: ObservableObject {
     func submitApproval(_ choice: ApprovalChoice, for id: String? = nil) {
         guard let req = pendingRequest, req.kind == .permission, !cardJustSwapped else { return }
         if let id, id != req.id { return }
+        // Claude 不认钩子对这种请求的「允许」：别报「已允许」，送你去它自己的框里点
+        if req.hostOnly, choice == .allowOnce || choice == .allowAlways {
+            approveInHost(id: req.id)
+            return
+        }
         var payload: [String: Any]
         let sentTitle: String
         var subtitle = req.title
@@ -768,12 +791,15 @@ final class SessionStore: ObservableObject {
                 // 终端里的 Claude 没有日志可读，-p / SDK 跑的没有框，都不收。
                 // 工作流里的子代理要批准时 Claude 不弹自己的框（日志里也没有）：只能在岛上答，你看着那个会话也照样弹。
                 let noHostDialog = agent == .claude && (e["subagentType"] as? String ?? "").lowercased().contains("workflow")
+                // 「使用软件」这类授权 Claude 只认它自己框里的点击：岛上给「去 Claude 里批准」和「拒绝」
+                let hostOnly = agent == .claude && event == "PermissionRequest" && Approvals.claudeNeedsHostApproval(tool: tool)
                 maybePopupQuickReply(reqId: reqId, session: sess, kind: reqKind, event: e,
                                      holdWhileFrontmost: agent == .claude && event == "PermissionRequest"
                                         && sess.entrypoint == "claude-desktop" && !noHostDialog,
                                      canSkip: agent == .claude && isQuestion,
                                      blocksHost: agent == .codex,
-                                     islandOnly: noHostDialog)
+                                     islandOnly: noHostDialog,
+                                     hostOnly: hostOnly)
             }
         case "Notification":
             let nt = (e["ntype"] as? String ?? "").lowercased()
@@ -817,7 +843,8 @@ final class SessionStore: ObservableObject {
     @discardableResult
     private func maybePopupQuickReply(reqId: String, session: PalSession, kind: PendingRequestKind, event e: [String: Any],
                                       onAllowKind: String? = nil, holdWhileFrontmost: Bool = false,
-                                      canSkip: Bool = false, blocksHost: Bool = false, islandOnly: Bool = false) -> Bool {
+                                      canSkip: Bool = false, blocksHost: Bool = false, islandOnly: Bool = false,
+                                      hostOnly: Bool = false) -> Bool {
         guard settings.autoQuickReply, settings.isEnabled(session.agent) else {
             reply(reqId, ["action": "passthrough"])
             return false
@@ -893,7 +920,8 @@ final class SessionStore: ObservableObject {
             onAllowKind: onAllowKind,
             canSkip: canSkip,
             holdable: holdWhileFrontmost,
-            blocksHost: blocksHost && !holdWhileFrontmost
+            blocksHost: blocksHost && !holdWhileFrontmost,
+            hostOnly: hostOnly
         )
         if agentFrontmost {
             dormantRequests.append(req)

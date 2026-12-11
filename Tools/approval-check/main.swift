@@ -115,5 +115,24 @@ e = ["approval": ["command": "rm -rf ~/x"]]
 d = Approvals.detail(from: e, agent: .antigravity)
 check(d?.risk != nil && d?.agyAllowPrefix == nil, "高风险命令：标红、不给总是允许")
 
+// MARK: 只能在 Claude 自己框里批准的工具（钩子的「允许」它不认）
+check(Approvals.claudeNeedsHostApproval(tool: "mcp__computer-use__request_access"), "使用软件授权只能在 Claude 里批")
+check(Approvals.claudeNeedsHostApproval(tool: "mcp__computer-use__request_full_control"), "接管整个屏幕只能在 Claude 里批")
+check(Approvals.claudeNeedsHostApproval(tool: "mcp__Claude_Browser__request_access"), "内置浏览器的网站授权只能在 Claude 里批")
+check(!Approvals.claudeNeedsHostApproval(tool: "mcp__d74df787-b467-4c24-8553-7d2692057d9e__request_access"), "Google Drive 的 request_access 是普通工具")
+check(!Approvals.claudeNeedsHostApproval(tool: "Bash"), "Bash 照常在岛上允许")
+check(!Approvals.claudeNeedsHostApproval(tool: "mcp__ccd_directory__request_directory"), "request_directory 不算")
+check(!Approvals.claudeNeedsHostApproval(tool: nil), "没有工具名不算")
+check(Approvals.title(agent: .claude, tool: "mcp__computer-use__request_access", detail: nil) == L("Claude 要用软件", "Claude wants to use apps"), "使用软件授权的标题")
+e = ["approval": ["apps": ["ChatGPT", " ", "Finder"], "description": "检查更新", "suggestions": [["type": "addRules", "behavior": "allow", "destination": "session", "rules": [["toolName": "mcp__computer-use__request_access"]]]]]]
+d = Approvals.detail(from: e, agent: .claude)
+check(d?.apps == ["ChatGPT", "Finder"], "软件名去掉空的")
+var hostReq = PendingRequest(id: "r1", sessionKey: "claude:x", agent: .claude, kind: .permission, title: "t", prompt: "p",
+                             toolName: "mcp__computer-use__request_access", options: [], questions: [],
+                             canReplyDirectly: true, createdAt: Date(), approval: d)
+check(hostReq.alwaysAllowLabel != nil, "普通卡片有建议时给总是允许")
+hostReq.hostOnly = true
+check(hostReq.alwaysAllowLabel == nil, "只能在 Claude 里批的不给总是允许")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
