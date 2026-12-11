@@ -2344,7 +2344,8 @@ struct SessionJumpRow: View {
                             Text(session.title)
                                 .font(Pal.title())
                                 .foregroundStyle(Pal.ink)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .help(session.title)
                             if session.waiting, let ask = session.turnAsk, !ask.isEmpty {
                                 HStack(spacing: 5) {
                                     Text(activityLabel)
@@ -2382,7 +2383,8 @@ struct SessionJumpRow: View {
                             Text(card.title)
                                 .font(Pal.title())
                                 .foregroundStyle(Pal.ink2)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .help(card.title)
                             Text(subtitle)
                                 .font(Pal.label())
                                 .foregroundStyle(Pal.ink3)
@@ -2423,7 +2425,7 @@ struct SessionJumpRow: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 4)
         .frame(height: 60)
         .background(Color.white.opacity(isHovered ? 0.06 : 0))
         .animation(.easeOut(duration: 0.14), value: isHovered)

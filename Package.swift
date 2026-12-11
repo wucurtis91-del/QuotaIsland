@@ -22,6 +22,11 @@ let package = Package(
             path: "Sources/islandpals-hook",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(
+            name: "IslandPalsTests",
+            dependencies: ["IslandPals", "PalsCore"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .executableTarget(
             name: "IslandPalsWidgetExtension",
             dependencies: ["PalsCore"],

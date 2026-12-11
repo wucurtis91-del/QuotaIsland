@@ -111,7 +111,17 @@ do {
 if let c = str("cwd") { out["cwd"] = c }
 if let n = str("notification_type", "notificationType") { out["ntype"] = n }
 if let m = str("message") { out["message"] = oneLine(m, 140) }
-if let p = str("prompt", "lastUserInput", "last_user_input") { out["snippet"] = oneLine(p, 28) }
+if let prompt = str("prompt", "lastUserInput", "last_user_input") {
+    if agent == "codex" {
+        if event == "UserPromptSubmit",
+           CodexCardPrompt.isEphemeralRequest(prompt, transcript: str("transcript_path", "transcriptPath")) {
+            exit(0)
+        }
+        if let preview = CodexCardPrompt.preview(prompt) { out["snippet"] = oneLine(preview, 28) }
+    } else {
+        out["snippet"] = oneLine(prompt, 28)
+    }
+}
 if let tp = env["TERM_PROGRAM"], !tp.isEmpty { out["termProgram"] = tp }
 if let probed = HostProbe.controllingTTY() {
     out["tty"] = probed.tty

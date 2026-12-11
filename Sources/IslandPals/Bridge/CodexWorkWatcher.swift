@@ -7,12 +7,16 @@ struct CodexWorkTurns {
         let started: Date
         var ids: Set<String>
         let renderer: String?
+        var sidebarAliases: Set<String> = []
         var possibleCompletion: Date?
         var latestSignal: Date?
 
         var lastSignal: Date { latestSignal ?? started }
         func isUnconfirmed(at now: Date) -> Bool { now.timeIntervalSince(lastSignal) >= 600 }
     }
+    // Follow-ups can carry only the executor ID. Retain explicit desktop bindings
+    // for title lookup across turns, separate from the IDs used to decide completion.
+    private var sidebarAliases: [String: Set<String>] = [:]
     private var lastEnd: [String: Date] = [:]
     private(set) var turns: [String: Turn] = [:]
     struct Completion {
@@ -58,21 +62,27 @@ struct CodexWorkTurns {
                   let conversation = id("conversationId"), date > (lastEnd[conversation] ?? .distantPast) else { return }
             let key = turns.first { $0.value.ids.contains(conversation) }?.key ?? conversation
             if turns[key] == nil {
-                turns[key] = Turn(started: date, ids: [conversation], renderer: nil)
+                turns[key] = Turn(started: date, ids: [conversation], renderer: nil,
+                                  sidebarAliases: sidebarAliases[conversation] ?? [])
             }
             let latest = max(turns[key]?.lastSignal ?? date, date)
             turns[key]?.latestSignal = latest
         case route + "prepared local Work session route":
             guard let key = id("conversationId") else { return }
             if turns[key] == nil {
-                turns[key] = Turn(started: date, ids: [key], renderer: field("ownerWebContentsId"))
+                turns[key] = Turn(started: date, ids: [key], renderer: field("ownerWebContentsId"),
+                                  sidebarAliases: sidebarAliases[key] ?? [])
             }
             turns[key]?.latestSignal = date
         case route + "reassigned browser use route", route + "bound local Work Codex session route":
             let bound = message.hasPrefix(route + "bound")
             guard let old = id(bound ? "browserConversationId" : "sourceConversationId"),
-                  let new = id(bound ? "conversationId" : "targetConversationId"),
-                  let key = turns.first(where: { $0.value.ids.contains(old) })?.key else { return }
+                  let new = id(bound ? "conversationId" : "targetConversationId") else { return }
+            let aliases = (sidebarAliases[old] ?? []).union([old])
+            sidebarAliases[new] = aliases
+            if let active = turns[new] { turns[new]?.sidebarAliases = active.sidebarAliases.union(aliases) }
+            guard let key = turns.first(where: { $0.value.ids.contains(old) })?.key else { return }
+            turns[key]?.sidebarAliases.formUnion(aliases)
             if let other = turns[new], new != key {
                 turns[key]?.ids.formUnion(other.ids)
                 turns.removeValue(forKey: new)

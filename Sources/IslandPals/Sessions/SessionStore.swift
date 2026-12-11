@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import PalsCore
 
 /// 全 App 唯一的会话状态。钩子事件、桌面版归档、跨桌面快捷回复和演示都从这里进。
 /// 监控模块只读它，不另挂钩子。
@@ -674,7 +675,10 @@ final class SessionStore: ObservableObject {
             let sid = prefix + id
             let key = "codex:" + sid
             let current = sessions.first(where: { $0.key == key })
-            let title = "Codex Work Mode"
+            // A Work route may start with a provisional ID and acquire its sidebar ID later.
+            let ids = turn.ids.union(turn.sidebarAliases).sorted { ($0.contains(":") ? 1 : 0, $0) < ($1.contains(":") ? 1 : 0, $1) }
+                .compactMap { $0.split(separator: ":").last.map(String.init) }
+            let title = codexTitle(for: ids) ?? current?.title ?? "Codex Work Mode"
             let signal = turn.lastSignal
             let unconfirmed = turn.isUnconfirmed(at: Date())
             let note = unconfirmed ? L("状态待确认 · 最后信号 ", "Unconfirmed · Last signal ")
@@ -685,9 +689,10 @@ final class SessionStore: ObservableObject {
                     sessions.insert(sessions.remove(at: i), at: 0)
                 }
             }
-            if current?.title != title || current?.statusNote != note || current?.lastEventAt != signal || current?.startedAt != turn.started {
+            if current?.workTitleIDs != ids || current?.title != title || current?.statusNote != note || current?.lastEventAt != signal || current?.startedAt != turn.started {
                 update(key) {
                     $0.title = title
+                    $0.workTitleIDs = ids
                     $0.statusNote = note
                     $0.startedAt = turn.started
                     $0.lastEventAt = signal
@@ -1087,7 +1092,8 @@ final class SessionStore: ObservableObject {
 
     private func initialTitle(_ agent: AgentKind, _ sid: String, _ e: [String: Any]) -> String {
         if let t = titleLookup?(agent, sid), !t.isEmpty { return t }
-        if settings.showSnippets, let s = e["snippet"] as? String, !s.isEmpty { return s }
+        if settings.showSnippets, let s = e["snippet"] as? String, !s.isEmpty,
+           agent != .codex || !CodexCardPrompt.isBoilerplate(s) { return s }
         if let cwd = e["cwd"] as? String, !cwd.isEmpty {
             let last = (cwd as NSString).lastPathComponent
             if !last.isEmpty, !last.hasPrefix("scratch-") { return last }
@@ -1095,8 +1101,32 @@ final class SessionStore: ObservableObject {
         return L("\(agent.displayName) 会话", "\(agent.displayName) Session")
     }
 
+    private func codexTitle(for ids: [String]) -> String? {
+        for id in ids {
+            if let title = titleLookup?(.codex, id), !title.isEmpty { return title }
+        }
+        return nil
+    }
+
+    func refreshCodexTitles() {
+        for i in sessions.indices {
+            if let title = codexTitle(for: sessions[i].codexTitleIDs), sessions[i].title != title {
+                sessions[i].title = title
+            }
+        }
+        for i in finished.indices {
+            if let title = codexTitle(for: finished[i].session.codexTitleIDs), finished[i].title != title {
+                var card = finished[i]
+                card.title = title
+                card.session.title = title
+                finished[i] = card
+            }
+        }
+    }
+
     private func titleFor(_ key: String) -> String {
         guard let s = sessions.first(where: { $0.key == key }) else { return "" }
+        if let title = codexTitle(for: s.codexTitleIDs) { return title }
         if s.agent == .claude, let t = titleLookup?(.claude, s.sessionId), !t.isEmpty { return t }
         return s.title
     }

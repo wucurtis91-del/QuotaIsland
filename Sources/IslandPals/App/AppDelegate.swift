@@ -7,6 +7,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let server = EventServer()
     let watcher = ClaudeDesktopWatcher()
     let workConsent = WorkConsentWatcher()
+    let codexTitles = CodexSidebarTitles(home: CodexPaths.home(
+        home: FileManager.default.homeDirectoryForCurrentUser, environment: ProcessInfo.processInfo.environment
+    ))
     let codexWork = CodexWorkWatcher()
     var island: IslandWindowController?
     var menu: StatusMenuController?
@@ -32,7 +35,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         store.titleLookup = { [weak self] agent, sid in
-            agent == .claude ? self?.watcher.title(forCLISession: sid) : nil
+            switch agent {
+            case .claude: return self?.watcher.title(forCLISession: sid)
+            case .codex: return self?.codexTitles.titles[sid]
+            case .antigravity: return nil
+            }
         }
         SessionJumper.claudeLocalIdLookup = { [weak self] cli in
             self?.watcher.localId(forCLISession: cli)
@@ -43,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         server.onExpire = { [weak self] reqId, hungUp in self?.store.requestExpired(reqId, hungUp: hungUp) }
         watcher.onArchived = { [weak self] title, cli in self?.store.archived(title: title, cliSession: cli) }
         watcher.start()
+        codexTitles.start(store: store)
         codexWork.onUpdate = { [weak self] turns, completed in self?.store.updateWorkTurns(turns, completed: completed) }
         codexWork.start()
         workConsent.onChange = { [weak self] in self?.store.updateWorkConsent($0) }
