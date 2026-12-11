@@ -626,6 +626,25 @@ final class SessionStore: ObservableObject {
 
     // MARK: - 事件入口
 
+    func updateWorkTurns(_ turns: [String: CodexWorkTurns.Turn]) {
+        let prefix = "work-mode:"
+        let native = Set(sessions.filter { $0.agent == .codex && !$0.sessionId.hasPrefix(prefix) }.map(\.sessionId))
+        let visible = turns.filter { $0.value.ids.isDisjoint(with: native) }
+        for s in sessions where s.agent == .codex && s.sessionId.hasPrefix(prefix) {
+            if visible[String(s.sessionId.dropFirst(prefix.count))] == nil { remove(s.key) }
+        }
+        for (id, turn) in visible {
+            let sid = prefix + id
+            let key = "codex:" + sid
+            if let s = sessions.first(where: { $0.key == key }) {
+                if Date().timeIntervalSince(s.lastEventAt) > 60 { touch(key) }
+            } else {
+                _ = ensure(key, .codex, sid, ["hostBundle": "com.openai.codex"])
+                update(key) { $0.title = "Codex Work Mode"; $0.startedAt = turn.started }
+            }
+        }
+    }
+
     func handle(_ e: [String: Any]) {
         let event = (e["event"] as? String) ?? ""
         if event == "Demo" {
@@ -1212,6 +1231,7 @@ final class SessionStore: ObservableObject {
 
     func currentActivity(_ s: PalSession, now: Date, index: Int) -> Activity {
         if s.waiting { return .waiting }
+        if s.agent == .codex && s.sessionId.hasPrefix("work-mode:") { return .thinking }
         if s.subagents > 0 && now.timeIntervalSince(s.activityAt) > 4 { return .subagent }
         if now.timeIntervalSince(s.activityAt) < playAfter { return s.activity }
         let slot = Int(now.timeIntervalSince(s.activityAt) / 5) + index * 2 + abs(s.key.hashValue % 3)
