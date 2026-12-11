@@ -28,6 +28,8 @@ final class QuotaMonitor {
     private let crossAI = CrossAIQuotaSource()
     private let agy = AgyUsageSource()
     private let moods = MoodEngine()
+    private let forecastKey = "monitor.forecastHistory.v1"
+    private var forecastHistory = QuotaForecastHistory()
 
     private var started = false
     private var timer: DispatchSourceTimer?
@@ -59,6 +61,10 @@ final class QuotaMonitor {
         guard first else { return }
         queue.async { [self] in
             loadSettings()
+            if let data = UserDefaults.standard.data(forKey: forecastKey),
+               let saved = try? JSONDecoder().decode(QuotaForecastHistory.self, from: data) {
+                forecastHistory = saved
+            }
             agy.stateQueue = queue
             agy.lockURL = crossAI.agyLockURL
             agy.onFinished = { [weak self] in self?.refreshOnQueue(reason: "agy") }
@@ -166,7 +172,12 @@ final class QuotaMonitor {
         lastMerged = merged
         lastRefresh = now
         lastReason = reason
-        publish(QuotaMerger.visible(merged).map(\.asAgentQuota), newMoods,
+        let previousHistory = forecastHistory
+        let visible = forecastHistory.project(QuotaMerger.visible(merged), now: now)
+        if forecastHistory != previousHistory, let data = try? JSONEncoder().encode(forecastHistory) {
+            UserDefaults.standard.set(data, forKey: forecastKey)
+        }
+        publish(visible, newMoods,
                 moods.primary.mapValues(\.asAgentQuota))
         scheduleNextEvent(now: now)
         let text = makeReport()

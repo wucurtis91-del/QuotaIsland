@@ -55,7 +55,13 @@ A macOS app that shows your Claude Code, Codex and Antigravity quota on the Dyna
 | git push / commit | 发射小火箭 / 金币 |
 | 额度偏低 / 快用完 / 刚重置 | 冒汗 / 打呼 / 冒星星 |
 
+三只吉祥物各有自己的庆祝、等候和轻点动作。螃蟹出岛后会抛石子，机器人会玩磁盘，四角星会绕着光点转圈。打开「偏好设置 → 交互 → 出岛与鼠标互动」，可以分别设置回岛后隔多久再次出发（1–120 分钟）、每次停留多久（5–300 秒）；两项都可选「自动」。
+
+「用量」页根据各个额度窗口最近两小时的变化估算能否撑到重置。至少需要三次不同分钟的读数，且覆盖半小时。「偏好设置 → AI → 最近会话事件」可以查看任务开始、完成、最后一次信号和提醒结果。
+
 ## 安装
+
+菜单栏显示正在运行的版本和构建号。点「检查更新」可以查看 GitHub 正式发布的新版，读取发行说明并安装支持验证的更新包。
 
 需要 macOS 14 以上和 Xcode 命令行工具（Swift 6）。
 
@@ -121,3 +127,15 @@ defaults write com.keao.islandpals monitor.codexAppServer -bool false
 个人项目，和 Anthropic、OpenAI、Google 没有关系。Claude、Claude Code、Codex、Antigravity、Gemini 是各自公司的商标。
 
 [MIT License](LICENSE)
+
+### Work Mode 并行子任务
+
+任务卡上的子任务按钮可查看各个助手的状态。本机 Codex 按线程关系和子会话的开始、结束记录识别助手。云端 Work Mode 只把部分运行事件同步到 Mac。父任务在创建、完成、失败或停止助手后，可以用仓库里的脚本上报一份完整快照；脚本从父会话环境读取 `CODEX_THREAD_ID`。安装版的脚本位于 `/Applications/IslandPals.app/Contents/Resources/report_work_children.py`。仓库中可这样运行：
+
+```sh
+python3 scripts/report_work_children.py --run 20261211060000 --revision 1 --child animation=running --child tests=running
+python3 scripts/report_work_children.py --run 20261211060000 --revision 2 --child animation=done --child tests=running
+python3 scripts/report_work_children.py --run 20261211060000 --revision 3 --end
+```
+
+`--run` 是每轮递增的编号，`--revision` 每次递增。状态支持 `running`、`done`、`failed`、`stopped`、`unknown`。只写简短的任务名称。快照保存在当前 macOS 用户专用的临时目录，15 分钟未更新即失效。长任务可在确认状态后发送新快照。未收到可核对的父会话路由时，岛上单独列出这个上报组。

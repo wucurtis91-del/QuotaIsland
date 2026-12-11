@@ -86,8 +86,8 @@ enum StageSpriteCache {
     }
 
     /// 片段总时长（秒）；路径不存在返回 nil。
-    static func clipDuration(for agent: AgentKind, path: String) -> Double? {
-        guard let pack = MascotPacks.pack(agent), let cid = stageClip(for: agent, path: path) else { return nil }
+    static func clipDuration(for agent: AgentKind, path: String, rotate: Int = 0) -> Double? {
+        guard let pack = MascotPacks.pack(agent), let cid = stageClip(for: agent, path: path, rotate: rotate) else { return nil }
         let ticks = pack.clips[Int(cid)].totalTicks
         return ticks > 0 ? Double(ticks) / 60.0 : nil
     }

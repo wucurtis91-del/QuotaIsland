@@ -180,7 +180,10 @@ struct SettingsRootView: View {
 
                 case .agents:
                     SettingsPageScrollContainer(defaultScrollable: false) {
-                        AgentsTabView()
+                        VStack(alignment: .leading, spacing: 18) {
+                            AgentsTabView()
+                            SessionEventHistory(store: store)
+                        }
                     }
                     .id(SettingsTab.agents)
                     .transition(pageTransition)

@@ -10,5 +10,5 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 S="$ROOT/Sources/IslandPals/Stage"
 swiftc -swift-version 5 -o "$OUT/ride-check" "$DIR/main.swift" "$DIR/stubs.swift" \
-  "$S/WindowRide.swift" "$S/WorldGeometry.swift" "$S/StageSpace.swift" "$S/HomingMotion.swift" "$S/PalPhysics.swift"
+  "$S/EscapeTimeline.swift" "$S/WindowRide.swift" "$S/WorldGeometry.swift" "$S/StageSpace.swift" "$S/HomingMotion.swift" "$S/PalPhysics.swift"
 "$OUT/ride-check"

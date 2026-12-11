@@ -156,7 +156,7 @@ enum MascotPacks {
     }
 
     /// 查询某只吉祥物某类 burst 片段在 60Hz 下的时长（秒）；没加载成功返回 nil。
-    static func burstClipSeconds(for agent: AgentKind, kind: BurstKind) -> Double? {
+    static func burstClipSeconds(for agent: AgentKind, kind: BurstKind, variant: Int = 0) -> Double? {
         loadOnce()
         if kind == .hello {
             guard let iCrab = indices[.claude], let iRobot = indices[.codex], let iStar = indices[.antigravity] else {
@@ -172,13 +172,13 @@ enum MascotPacks {
             return Double(maxTicks) / 60.0
         }
         guard let idx = indices[agent], let v = idx.burst[kind] else { return nil }
-        let cid = PackMath.pick(v, in: idx.pack, roomL: 16, roomR: 16, allowed: [.collapsed, .any, .solo], rotate: 0)
+        let cid = PackMath.pick(v, in: idx.pack, roomL: 16, roomR: 16, allowed: [.collapsed, .any, .solo], rotate: variant)
         return Double(idx.pack.clips[Int(cid)].totalTicks) / 60.0
     }
 
     /// 计算 burst 最终展示时长：max(原时长, min(3.4, 片段时长 + 0.2))；包未加载则用原时长。
-    static func burstDuration(for agent: AgentKind, kind: BurstKind, base: Double) -> Double {
-        guard let clipSec = burstClipSeconds(for: agent, kind: kind) else { return base }
+    static func burstDuration(for agent: AgentKind, kind: BurstKind, base: Double, variant: Int = 0) -> Double {
+        guard let clipSec = burstClipSeconds(for: agent, kind: kind, variant: variant) else { return base }
         return max(base, min(3.4, clipSec + 0.2))
     }
 }

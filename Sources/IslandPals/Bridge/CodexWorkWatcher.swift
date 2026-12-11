@@ -8,6 +8,11 @@ struct CodexWorkTurns {
         var ids: Set<String>
         let renderer: String?
         var possibleCompletion: Date?
+        var latestSignal: Date?
+        var metadata: CodexThreadMetadata?
+
+        var lastSignal: Date { latestSignal ?? started }
+        func isUnconfirmed(at now: Date) -> Bool { now.timeIntervalSince(lastSignal) >= 600 }
     }
     private(set) var turns: [String: Turn] = [:]
     struct Completion {
@@ -52,12 +57,14 @@ struct CodexWorkTurns {
             if turns[key] == nil {
                 turns[key] = Turn(started: date, ids: [key], renderer: field("ownerWebContentsId"))
             }
+            turns[key]?.latestSignal = date
         case route + "reassigned browser use route", route + "bound local Work Codex session route":
             let bound = message.hasPrefix(route + "bound")
             guard let old = id(bound ? "browserConversationId" : "sourceConversationId"),
                   let new = id(bound ? "conversationId" : "targetConversationId"),
                   let key = turns.first(where: { $0.value.ids.contains(old) })?.key else { return }
             turns[key]?.ids.insert(new)
+            turns[key]?.latestSignal = date
         case "[electron-message-handler] [desktop-notifications] received turn-complete":
             guard let ended = id("conversationId") else { return }
             if let key = turns.first(where: { $0.value.ids.contains(ended) })?.key,
@@ -83,9 +90,7 @@ struct CodexWorkTurns {
         }
     }
 
-    mutating func expire(before date: Date) {
-        turns = turns.filter { $0.value.started >= date }
-    }
+
 }
 
 final class CodexWorkWatcher {
@@ -108,6 +113,33 @@ final class CodexWorkWatcher {
         return f
     }()
     private let launched = Date()
+    private var processStart = Date.distantPast
+    private var nextLogDiscovery = Date.distantPast
+    private let database = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/state_5.sqlite")
+    private var metadata: [Set<String>: CodexThreadMetadata] = [:]
+    private var checkedIDs = Set<Set<String>>()
+    private var nextMetadataCheck = Date.distantPast
+
+    private func titleInfo(for ids: Set<String>) -> CodexThreadMetadata? {
+        if checkedIDs.insert(ids).inserted {
+            metadata[ids] = CodexThreadMetadata.lookup(ids: ids, database: database)
+        }
+        return metadata[ids]
+    }
+
+    private func initialLogs(pid: pid_t) -> [URL] {
+        let fm = FileManager.default
+        let files = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey],
+                                  options: [.skipsHiddenFiles])
+        var logs: [(URL, Date)] = []
+        while let url = files?.nextObject() as? URL {
+            guard url.pathExtension == "log", url.lastPathComponent.contains("-\(pid)-t0-"),
+                  let changed = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  changed >= processStart else { continue }
+            logs.append((url, changed))
+        }
+        return logs.sorted { $0.1 < $1.1 }.map(\.0)
+    }
     var onUpdate: (([String: CodexWorkTurns.Turn], [CodexWorkTurns.Completion]) -> Void)?
 
     func start() {
@@ -146,28 +178,49 @@ final class CodexWorkWatcher {
             turns = CodexWorkTurns()
             file = nil
             pid = current
+            nextLogDiscovery = .distantPast
         }
         if enabled, let current {
-            let cutoff = now.addingTimeInterval(-3600)
-            turns.expire(before: cutoff)
-            let dates = Set([day.string(from: now), day.string(from: cutoff)])
-            let fm = FileManager.default
-            let logs = dates.flatMap { date in
-                (try? fm.contentsOfDirectory(at: root.appendingPathComponent(date),
-                                            includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-            }.filter { $0.lastPathComponent.contains("-\(current)-t0-") && $0.pathExtension == "log" }
-            let sorted = logs.compactMap { url -> (URL, Date)? in
-                guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                      modified >= cutoff else { return nil }
-                return (url, modified)
-            }.sorted { $0.1 < $1.1 }
-            // On rotation finish the old file first, then follow the newer segments.
-            let start = sorted.firstIndex { $0.0 == file } ?? 0
-            for (url, _) in sorted.dropFirst(start) { read(url, since: cutoff) }
+            if file == nil, now >= nextLogDiscovery {
+                nextLogDiscovery = now.addingTimeInterval(10)
+                // Rebuild active turns for this instance, including starts before midnight.
+                let lock = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Library/Application Support/Codex/SingletonLock")
+                let lockDate = (try? FileManager.default.attributesOfItem(atPath: lock.path))?[.creationDate] as? Date
+                processStart = NSRunningApplication(processIdentifier: current)?.launchDate
+                    ?? lockDate ?? now.addingTimeInterval(-86400)
+                processStart = processStart.addingTimeInterval(-2)
+                for url in initialLogs(pid: current) { read(url, since: processStart) }
+            } else if let file {
+                let directories = Set([file.deletingLastPathComponent(), root.appendingPathComponent(day.string(from: now), isDirectory: true)])
+                let logs = directories.flatMap {
+                    (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+                }.filter { $0.lastPathComponent.contains("-\(current)-t0-") && $0.pathExtension == "log" }
+                let sorted = logs.compactMap { url -> (URL, Date)? in
+                    guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                          modified >= processStart else { return nil }
+                    return (url, modified)
+                }.sorted { $0.1 < $1.1 }
+                let start = sorted.firstIndex { $0.0 == file } ?? 0
+                for (url, _) in sorted.dropFirst(start) { read(url, since: processStart) }
+            }
         }
-        let completed = turns.drainCompletions().filter { $0.date >= launched }
+        if now >= nextMetadataCheck {
+            checkedIDs.removeAll()
+            metadata.removeAll()
+            nextMetadataCheck = now.addingTimeInterval(60)
+        }
+        let completed = turns.drainCompletions().filter { $0.date >= launched }.map { end in
+            var turn = end.turn
+            turn.metadata = titleInfo(for: turn.ids)
+            return CodexWorkTurns.Completion(key: end.key, turn: turn, date: end.date)
+        }
         if wasActive || !turns.turns.isEmpty || !completed.isEmpty {
-            let snapshot = turns.turns
+            let snapshot = turns.turns.mapValues { value in
+                var turn = value
+                turn.metadata = titleInfo(for: value.ids)
+                return turn
+            }
             DispatchQueue.main.async { [weak self] in self?.onUpdate?(snapshot, completed) }
         }
     }
@@ -183,15 +236,17 @@ final class CodexWorkWatcher {
             discardLine = false
         }
         guard size > offset else { return }
-        let cap: UInt64 = 1024 * 1024
-        if size - offset > cap {
-            offset = size - cap
-            partial.removeAll()
-            discardLine = true
+        guard (try? handle.seek(toOffset: offset)) != nil else { return }
+        // A large log or a busy poll interval must not discard the start or completion.
+        while offset < size {
+            let count = Int(min(size - offset, 64 * 1024))
+            guard let data = try? handle.read(upToCount: count), !data.isEmpty else { break }
+            offset += UInt64(data.count)
+            consume(data, since: cutoff)
         }
-        guard (try? handle.seek(toOffset: offset)) != nil,
-              let data = try? handle.read(upToCount: Int(size - offset)) else { return }
-        offset += UInt64(data.count)
+    }
+
+    private func consume(_ data: Data, since cutoff: Date) {
         partial.append(data)
         while let newline = partial.firstIndex(of: 10) {
             if !discardLine {

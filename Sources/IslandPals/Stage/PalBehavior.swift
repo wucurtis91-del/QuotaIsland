@@ -95,7 +95,8 @@ struct PalBehavior {
         case flinching(start: Double, fromX: CGFloat, toX: CGFloat)
         case chasing(start: Double, until: Double)
         case pinching(start: Double, until: Double)
-        case petted(start: Double, until: Double)
+        case petted(start: Double, until: Double, variant: Int)
+        case performing(path: String, start: Double, until: Double)
         case egg(start: Double)
         case held
         case airborne(thrown: Bool, start: Double)
@@ -120,6 +121,8 @@ struct PalBehavior {
     private var grabDX: CGFloat = 0
     private var heldSince: Double = 0
     private var bouncedThisFlight = false
+    private var petVariant = 0
+    private var nextEncore: Bool
     private var nextStroll: Double
     private var rng: UInt64
     private var eggBeat = -1
@@ -137,11 +140,12 @@ struct PalBehavior {
     private var throwScale: CGFloat = 1
     private var throwKick: CGFloat = 0
 
-    init(body: PalBody, now: Double, config: Config = Config(), seed: UInt64 = 0x9E3779B97F4A7C15) {
+    init(body: PalBody, now: Double, config: Config = Config(), seed: UInt64 = .random(in: .min ... .max)) {
         self.cfg = config
         self.body = body
         self.mode = body.grounded ? .idle : .airborne(thrown: false, start: now)
         self.rng = seed
+        self.nextEncore = seed.isMultiple(of: 2)
         self.nextStroll = now + 2.0
         self.lastInteractionTime = now
         let s = PalFrame.bodySize(agent: config.agent, cell: config.cell)
@@ -249,7 +253,9 @@ struct PalBehavior {
                 lastInteractionTime = now
                 guard body.grounded else { break }
                 if case .stunned = mode { ev.append(.starsOff) }
-                mode = .petted(start: now, until: now + cfg.petSeconds)
+                petVariant += 1
+                let duration = StageSpriteCache.clipDuration(for: cfg.agent, path: "mouse.pet", rotate: petVariant) ?? cfg.petSeconds
+                mode = .petted(start: now, until: now + duration, variant: petVariant)
                 if cfg.allowSquash {
                     squash = 0.24
                     squashVel = 0
@@ -446,7 +452,7 @@ struct PalBehavior {
                 mode = .pinching(start: now, until: now + cfg.pinchSeconds)
                 if cfg.agent == .claude { ev.append(.fx(.pinch, at: pointer.p)) }
             case .none:
-                if cfg.strolls, now >= nextStroll, sense.zone == .far {
+                if cfg.strolls, now >= nextStroll, !interactive || sense.zone == .far {
                     let d = (random() < 0.5 ? -1.0 : 1.0) * (40 + random() * 110)
                     let target = clampToLedge(body.pos.x + CGFloat(d))
                     facingLeft = target < body.pos.x
@@ -471,7 +477,13 @@ struct PalBehavior {
                 let step = cfg.walkSpeed * dt
                 if abs(toX - body.pos.x) <= step {
                     body.pos.x = toX
-                    mode = .idle
+                    let path = nextEncore ? "stage.encore" : "stage.flourish"
+                    if let duration = StageSpriteCache.clipDuration(for: cfg.agent, path: path) {
+                        mode = .performing(path: path, start: now, until: now + duration)
+                        nextEncore.toggle()
+                    } else {
+                        mode = .idle
+                    }
                     nextStroll = now + cfg.strollGap.lowerBound + random() * (cfg.strollGap.upperBound - cfg.strollGap.lowerBound)
                 } else {
                     facingLeft = toX < body.pos.x
@@ -524,8 +536,14 @@ struct PalBehavior {
             }
             if now >= until { mode = .idle; nextStroll = now + 2 }
 
-        case .petted(let start, let until):
-            if let c = StageSpriteCache.clipContent(for: cfg.agent, path: "mouse.pet", elapsed: now - start) {
+        case .performing(let path, let start, let until):
+            if let clip = StageSpriteCache.clipContent(for: cfg.agent, path: path, elapsed: now - start) {
+                look.content = clip.content
+            }
+            if now >= until || (interactive && sense.zone != .far) { mode = .idle }
+
+        case .petted(let start, let until, let variant):
+            if let c = StageSpriteCache.clipContent(for: cfg.agent, path: "mouse.pet", elapsed: now - start, rotate: variant) {
                 look.content = c.content
             }
             if now >= until { mode = .idle; nextStroll = now + 2 }

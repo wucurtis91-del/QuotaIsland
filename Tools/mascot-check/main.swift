@@ -28,6 +28,27 @@ for ch in MascotCharacter.allCases {
         print(String(format: "OK %-5s clips=%d ticks=%d..%d compile=%.2fms",
                      (ch.rawValue as NSString).utf8String!, pack.clips.count, minTicks, maxTicks, elapsedMs))
 
+        // Every new interaction must be independently selectable at the real compact width.
+        for (path, minimum) in [("burst.done", 3), ("burst.waiting", 3), ("activity.waiting", 4), ("mouse.pet", 3)] {
+            guard let variants = pack.variants(path: path) else {
+                failures += 1
+                print("FAIL \(ch.rawValue) missing \(path)")
+                continue
+            }
+            let reachable = Set(variants.clips.indices.map {
+                PackMath.pick(variants, in: pack, roomL: 7, roomR: 7, allowed: [.collapsed, .any], rotate: $0)
+            })
+            if reachable.count < minimum {
+                failures += 1
+                print("FAIL \(ch.rawValue) only \(reachable.count) reachable variants for \(path)")
+            }
+        }
+        let tricks = ["stage.flourish", "stage.encore"].compactMap { pack.variants(path: $0)?.clips.first }
+        if Set(tricks).count != 2 || tricks.contains(where: { pack.clips[Int($0)].loop }) {
+            failures += 1
+            print("FAIL \(ch.rawValue) needs two distinct one-shot outing tricks")
+        }
+
         if ch == .crab {
             if let ci = pack.clipIndex(id: "browse_solo") {
                 let ext = PackMath.computeExtent(pack, clip: Int(ci))

@@ -488,9 +488,11 @@ final class DragOutDirector {
 
             guard pal.releasedAt != nil, !beh.isHeld else { return }
             let alive = host?.dragOutSessionAlive(pal.key) ?? false
-            let tooLong = now - pal.bornAt >= Self.maxStaySeconds
             let idle = now - beh.lastInteractionTime
-            guard !alive || tooLong || idle >= Self.idleReturnSeconds else { return }
+            let customStay = Settings.shared.outingStaySeconds
+            let idleLimit = customStay > 0 ? customStay : Self.idleReturnSeconds
+            let tooLong = customStay > 0 ? idle >= customStay + 5 : now - pal.bornAt >= Self.maxStaySeconds
+            guard !alive || tooLong || idle >= idleLimit else { return }
             guard beh.canGoHome || (tooLong && !beh.isAirborne) else { return }
             if !alive {
                 startFading(pal, now: now)

@@ -86,4 +86,23 @@ do {
     for k in 0...Int(fl.duration * 240) { let p = fl.springState(at: CGFloat(k) / 240).pos; if p.y < -0.5 { overshoot = true } }
     check(!overshoot, "甩回去不冲过头（时长 \(Int(fl.duration * 1000))ms）")
 }
+// A nearby outing must keep moving and return after the selected dwell on each display edge.
+for agent in [AgentKind.claude, .codex, .antigravity] {
+    for seconds in [0.0, 5.0, 65.0, 300.0] {
+        var options = EscapeScript.Options()
+        options.staySeconds = seconds
+        for x in [CGFloat(40), 756, 1472] {
+            let path = EscapeScript.perimeter(agent: agent, start: CGPoint(x: x, y: 32), world: world, options: options)
+            let arrive = path.time(ofMark: "perimeter-arrival")!
+            let leave = path.time(ofMark: "return-home")!
+            let inBounds = path.keys.allSatisfy { abs($0.pos.x - x) <= 120 }
+            let hasTricks = ["stage.flourish", "stage.encore"].allSatisfy { name in
+                path.keys.contains { $0.motion == .clip(path: name) }
+            }
+            check(inBounds && hasTricks && (seconds == 0 || abs(leave - arrive - seconds) < 0.01),
+                  "周边巡逻 \(agent) x=\(x) 停留 \(seconds)s，两个小动作都在岛附近")
+        }
+    }
+}
 print(fails == 0 ? "ALL OK" : "\(fails) FAILED")
+if fails > 0 { exit(1) }

@@ -114,6 +114,9 @@ final class Settings: ObservableObject {
     @Published var widgetDisabledAgents: Set<String> { didSet { d.set(Array(widgetDisabledAgents), forKey: "widgetDisabledAgents") } }
     /// 出岛动画档位（关 / 只在岛周围 / 偶尔满屏跑）。
     @Published var stageEscapeMode: StageEscapeMode { didSet { d.set(stageEscapeMode.rawValue, forKey: "stageEscapeMode") } }
+    /// A zero interval or stay independently selects the original automatic timing.
+    @Published var outingIntervalMinutes: Double { didSet { d.set(outingIntervalMinutes, forKey: "outingIntervalMinutes") } }
+    @Published var outingStaySeconds: Double { didSet { d.set(outingStaySeconds, forKey: "outingStaySeconds") } }
     /// 是否允许出岛舞台出现在系统截图与录屏里（默认关，对应 sharingType = .none）。
     @Published var stageAllowCapture: Bool { didSet { d.set(stageAllowCapture, forKey: "stageAllowCapture") } }
     /// 鼠标互动（岛内摸一摸 / 连点彩蛋，以及岛外拎起甩出）。
@@ -144,6 +147,8 @@ final class Settings: ObservableObject {
             widgetDisabledAgents = Set(d.stringArray(forKey: "disabledAgents") ?? [])
         }
         stageEscapeMode = StageEscapeMode(rawValue: d.string(forKey: "stageEscapeMode") ?? "") ?? .fullScreen
+        outingIntervalMinutes = min(120, max(0, d.double(forKey: "outingIntervalMinutes").rounded()))
+        outingStaySeconds = min(300, max(0, (d.double(forKey: "outingStaySeconds") / 5).rounded() * 5))
         stageAllowCapture = d.object(forKey: "stageAllowCapture") as? Bool ?? false
         mouseInteractionEnabled = d.object(forKey: "mouseInteractionEnabled") as? Bool ?? true
     }

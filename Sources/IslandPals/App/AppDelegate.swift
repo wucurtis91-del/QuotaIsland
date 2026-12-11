@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = IslandModel()
     let server = EventServer()
     let watcher = ClaudeDesktopWatcher()
+    let workerMonitor = CodexWorkerMonitor()
     let codexWork = CodexWorkWatcher()
     var island: IslandWindowController?
     var menu: StatusMenuController?
@@ -42,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcher.start()
         codexWork.onUpdate = { [weak self] turns, completed in self?.store.updateWorkTurns(turns, completed: completed) }
         codexWork.start()
+        workerMonitor.start(store: store)
 
         server.onEvent = { [weak self] e in
             if (e["event"] as? String) == "OpenMainWindow" {

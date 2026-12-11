@@ -1,0 +1,3 @@
+# QuotaIsland
+
+When an orchestration session working on this project actually starts parallel agents, publish their observed state using `scripts/report_work_children.py` if the parent has a local executor and a valid `CODEX_THREAD_ID`. Run it from the parent. Use the UTC start timestamp in YYYYMMDDHHMMSS format as the run number and increment the revision for each complete snapshot. Report at spawn and on status changes, refresh during long-running work before the 15-minute expiry, and send `--end` when the parent finishes. Use brief task labels and statuses from the orchestration API. The command and supported states are documented in the README.

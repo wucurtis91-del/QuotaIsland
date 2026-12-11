@@ -16823,6 +16823,1175 @@
      ]
     }
    ]
+  },
+  "prism_bloom": {
+   "loop": false,
+   "where": "collapsed",
+   "roam": 0,
+   "extent": [
+    -6,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "core_only",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "mini",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "hue_1",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "hue_2",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "glow",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "happy",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "ribbon_bow": {
+   "loop": false,
+   "where": "collapsed",
+   "roam": 0,
+   "extent": [
+    -6,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 150,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "tilt_l",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "flip_1",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "flip_2",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "flip_edge",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "flip_2b",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "flip_1b",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "reel_bow",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "happy",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "lookout": {
+   "loop": false,
+   "where": "collapsed",
+   "roam": 0,
+   "extent": [
+    -6,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "h_look_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "tilt_l",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "look_up_left",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "tilt_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "look_up_right",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "alert",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "beacon_call": {
+   "loop": false,
+   "where": "collapsed",
+   "roam": 0,
+   "extent": [
+    -6,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "tg_t",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "tg_l",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "tg_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "tg_all",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "alert",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "tip_signal": {
+   "loop": true,
+   "where": "collapsed",
+   "roam": 0,
+   "extent": [
+    -6,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "tg_l",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "tilt_l",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "h_look_left",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "tg_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "tilt_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "h_look_right",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "follow_mote": {
+   "loop": true,
+   "where": "collapsed",
+   "roam": 0,
+   "extent": [
+    -6,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "h_look_left",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": -5,
+       "dy": 8
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "h_look_up_left",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": -3,
+       "dy": 11
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "h_look_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": 0,
+       "dy": 12
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "h_look_up_right",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": 3,
+       "dy": 11
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "h_look_right",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": 5,
+       "dy": 8
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "h_look_up_right",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": 3,
+       "dy": 11
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "h_look_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": 0,
+       "dy": 12
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "h_look_up_left",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": -3,
+       "dy": 11
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "soft_chime": {
+   "loop": false,
+   "where": "collapsed",
+   "roam": 0,
+   "extent": [
+    -6,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "soft",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 150,
+     "layers": [
+      {
+       "pose": "hue_1",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 150,
+     "layers": [
+      {
+       "pose": "hue_2",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "happy",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "tilt_and_nuzzle": {
+   "loop": false,
+   "where": "collapsed",
+   "roam": 1,
+   "extent": [
+    -6,
+    7
+   ],
+   "frames": [
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "look_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "tilt_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "soft",
+       "dx": 1,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 150,
+     "layers": [
+      {
+       "pose": "happy",
+       "dx": 1,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "tilt_l",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 150,
+     "layers": [
+      {
+       "pose": "blink",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "satellite_orbit": {
+   "loop": false,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -9,
+    9
+   ],
+   "frames": [
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "h_look_left",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": -8,
+       "dy": 4
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "h_look_up_left",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": -7,
+       "dy": 10
+      }
+     ]
+    },
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "tilt_l",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": -4,
+       "dy": 15
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "h_look_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": 0,
+       "dy": 17
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "tilt_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": 5,
+       "dy": 15
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "h_look_up_right",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": 8,
+       "dy": 10
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "look_right",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": 8,
+       "dy": 4
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "look_down",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_mote",
+       "dx": 3,
+       "dy": 2
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "shooting_star": {
+   "loop": false,
+   "where": "stage",
+   "roam": 7,
+   "extent": [
+    -6,
+    13
+   ],
+   "frames": [
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "ball",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "comet_r",
+       "dx": 2,
+       "dy": 1,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "comet_r2",
+       "dx": 4,
+       "dy": 2,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "comet_r",
+       "dx": 6,
+       "dy": 3,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "tilt_l",
+       "dx": 7,
+       "dy": 3,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "look_left",
+       "dx": 6,
+       "dy": 3,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "flip_1",
+       "dx": 4,
+       "dy": 2,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "flip_2",
+       "dx": 2,
+       "dy": 1,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "flip_edge",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "flip_2b",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "flip_1b",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "hover",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
   }
  },
  "bindings": {
@@ -16873,7 +18042,9 @@
    ],
    "waiting": [
     "wait",
-    "wait_tap"
+    "wait_tap",
+    "tip_signal",
+    "follow_mote"
    ],
    "dizzy": [
     "dizzy"
@@ -16884,9 +18055,17 @@
   },
   "burst": {
    "hello": "hello",
-   "done": "done",
+   "done": [
+    "done",
+    "prism_bloom",
+    "ribbon_bow"
+   ],
    "archived": "done",
-   "waiting": "burst_wait",
+   "waiting": [
+    "burst_wait",
+    "lookout",
+    "beacon_call"
+   ],
    "error": "error",
    "compacting": [
     "compact",
@@ -17027,7 +18206,11 @@
     "downRight": "h_look_down_right"
    },
    "approach": "m_approach",
-   "pet": "m_pet",
+   "pet": [
+    "m_pet",
+    "soft_chime",
+    "tilt_and_nuzzle"
+   ],
    "fiveClicks": "m_five_clicks",
    "carried": "m_carried",
    "thrown": "m_thrown",
@@ -17041,7 +18224,9 @@
    "land": "st_land",
    "lookAround": "st_look",
    "drift": "st_drift",
-   "comet": "st_comet"
+   "comet": "st_comet",
+   "flourish": "satellite_orbit",
+   "encore": "shooting_star"
   },
   "widget": {
    "normal": {

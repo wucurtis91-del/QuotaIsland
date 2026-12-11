@@ -686,6 +686,26 @@ struct InteractTabView: View {
                             menuTitle: \.label
                         )
                     }
+                    NightFormRow(
+                        title: L("自动出岛间隔", "Time Between Outings"),
+                        sub: L("从回岛开始计时；移到最左使用随机出岛", "Starts on return. Move fully left for spontaneous outings.")
+                    ) {
+                        NightInteractiveSlider(value: $settings.outingIntervalMinutes, range: 0...120, step: 1,
+                                               disabled: settings.stageEscapeMode == .off,
+                                               label: L("自动出岛间隔", "Time Between Outings")) { v in
+                            v == 0 ? L("自动", "Auto") : L("\(Int(v)) 分", "\(Int(v)) min")
+                        }
+                    }
+                    NightFormRow(
+                        title: L("岛外停留时间", "Time Away"),
+                        sub: L("自动出岛后在目的地停留的时间；手动拖出后从最后一次互动计时",
+                               "Time at the destination. For dragged mascots, starts after the last interaction.")
+                    ) {
+                        NightInteractiveSlider(value: $settings.outingStaySeconds, range: 0...300, step: 5,
+                                               label: L("岛外停留时间", "Time Away")) { v in
+                            v == 0 ? L("自动", "Auto") : L("\(Int(v)) 秒", "\(Int(v)) s")
+                        }
+                    }
                     toggleRow(
                         L("允许出现在截图和录屏里", "Allow in Screenshots & Recordings"),
                         sub: L("关闭时系统截图与录屏不会拍到出岛的吉祥物",

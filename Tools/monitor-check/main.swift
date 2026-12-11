@@ -32,6 +32,34 @@ var fails = 0
 func check(_ cond: Bool, _ msg: String) { if !cond { fails += 1; print("FAIL:", msg) } else { print("ok:", msg) } }
 
 let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+// Window-specific burn rates must survive reloads but never cross a reset or data gap.
+do {
+    var history = QuotaForecastHistory()
+    func sample(_ minute: Int, _ percent: Double, _ resetMinute: Int = 180, scope: String = "5h") -> AgentQuota {
+        let when = t0.addingTimeInterval(Double(minute) * 60)
+        let r = R(.codex, scope, percent, reset: t0.addingTimeInterval(Double(resetMinute) * 60), at: when)
+        return history.project([r], now: when)[0]
+    }
+    _ = sample(0, 60)
+    check(sample(15, 45).outlook == .collecting, "两次读数不足以预测")
+    for _ in 0..<5 { _ = sample(15, 45) }
+    check(sample(15, 45).outlook == .collecting, "反复轮询同一读数不会累积样本")
+    let projected = sample(30, 30)
+    check(projected.outlook == .projection(emptyAt: t0.addingTimeInterval(3600), pointsPerHour: 60, observedMinutes: 30),
+          "按消耗速度预测额度先于重置用完")
+    check(sample(30, 80, scope: "weekly").outlook == .collecting, "不同窗口不共享预测样本")
+    let encoded = try JSONEncoder().encode(history)
+    history = try JSONDecoder().decode(QuotaForecastHistory.self, from: encoded)
+    check(sample(30, 30).outlook == projected.outlook, "重新打开后可续用近期历史")
+    check(sample(35, 99, 360).outlook == .collecting, "重置开始新历史")
+    _ = sample(50, 99, 360)
+    check(sample(65, 99, 360).outlook == .flat, "用量持平不虚构用尽时间")
+    check(sample(70, 100, 360).outlook == .collecting, "额度回补后重新收集")
+    check(sample(115, 95, 360).outlook == .collecting, "睡眠后的长间隔重新收集")
+    let stale = R(.codex, "5h", 85, reset: t0.addingTimeInterval(360 * 60), at: t0)
+    check(history.project([stale], now: t0.addingTimeInterval(120 * 60))[0].outlook == .stale, "旧读数不用于预测")
+    check(sample(120, 0, 360).outlook == .empty, "实测额度已用尽")
+}
 let e = MoodEngine()
 let reset1 = t0.addingTimeInterval(3600)
 check(e.update(QuotaMerger.merge([R(.claude, "weekly", 50, reset: reset1, at: t0)], now: t0), now: t0)[.claude] == .normal, "50% → normal")

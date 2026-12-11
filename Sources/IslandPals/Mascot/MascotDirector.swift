@@ -185,7 +185,14 @@ final class MascotDirector {
         // 5. 干活类 / waiting / dizzy / squish
         if !isPlayBase {
             let needSwitch = (st.phase != .work || st.lastBase != base || st.mainCursor.clip < 0)
-            if needSwitch, let v = idx.activity[base] {
+            // Let a waiting loop finish before changing gestures.
+            var changeWaitLoop = false
+            if !needSwitch, base == .waiting {
+                let seconds = Double(pack.clips[Int(st.mainCursor.clip)].totalTicks) / 60
+                let cycles = max(1, ceil(5 / seconds))
+                changeWaitLoop = nowT - st.mainCursor.start >= seconds * cycles
+            }
+            if needSwitch || changeWaitLoop, let v = idx.activity[base] {
                 st.phase = .work
                 st.lastBase = base
                 st.playCount += 1
@@ -888,7 +895,7 @@ enum MascotStage {
         let homeX = ((size.width - cell) / 2).rounded(.down)
         let roomL = max(0, Int(floor(homeX / cell)))
         let roomR = max(0, Int(floor((size.width - homeX) / cell)) - 1)
-        let cid = PackMath.pick(v, in: pack, roomL: roomL, roomR: roomR, allowed: burstAllowed, rotate: 0)
+        let cid = PackMath.pick(v, in: pack, roomL: roomL, roomR: roomR, allowed: burstAllowed, rotate: burst.animationVariant)
         let cursor = ClipCursor(clip: cid, start: startT, tempo: 1.0, path: 0)
         let st = ClipPlayer.state(pack, cursor, now: nowT)
         if st.finished {

@@ -250,6 +250,7 @@ enum EscapeScript {
         var stageCell: CGFloat = 3
         var gravity: CGFloat = 2600
         var walkSpeed: CGFloat = 78
+        var staySeconds: Double = 0
         init() {}
     }
 
@@ -290,8 +291,13 @@ enum EscapeScript {
             b.land(agent: agent)
         }
 
-        // 在周边张望、小步巡逻，保持距离岛 ≤ 120pt
+        // Patrol between two nearby spots. Custom time is spent moving and
+        // performing at the destination, separate from departure and the trip home.
+        let arrived = b.now
+        b.cue(.mark("perimeter-arrival"))
         let lookDur = min(1.2, StageSpriteCache.clipDuration(for: agent, path: "stage.lookAround") ?? 0.9)
+        let flourish = StageSpriteCache.clipDuration(for: agent, path: "stage.flourish") ?? 1
+        let encore = StageSpriteCache.clipDuration(for: agent, path: "stage.encore") ?? 1
         b.cue(.lookAtPointer(true))
         b.hold(lookDur, motion: .clip(path: "stage.lookAround"), outlined: true)
         b.cue(.mark("perimeter-patrol"))
@@ -299,8 +305,21 @@ enum EscapeScript {
         let patrolX = min(max(36, start.x - side * 48), W - 36)
         let walkPath = (agent == .antigravity && StageSpriteCache.stageClip(for: .antigravity, path: "stage.drift") != nil)
             ? "stage.drift" : "stage.walk"
-        b.walk(toX: patrolX, speed: o.walkSpeed, path: walkPath)
-        b.hold(0.45, motion: .stand, outlined: true)
+        let crossing = Double(abs(patrolX - targetX) / o.walkSpeed)
+        let stay = o.staySeconds > 0 ? o.staySeconds : lookDur + flourish + crossing + encore
+        let until = arrived + stay
+        var outbound = true
+        while until - b.now > 0.001 {
+            let trick = outbound ? "stage.flourish" : "stage.encore"
+            b.hold(min(until - b.now, outbound ? flourish : encore), motion: .clip(path: trick))
+            let distance = CGFloat(min(crossing, max(0, until - b.now))) * o.walkSpeed
+            let goal = outbound ? patrolX : targetX
+            if distance > 0.1 {
+                let x = b.pos.x + (goal < b.pos.x ? -distance : distance)
+                b.walk(toX: x, speed: o.walkSpeed, path: walkPath)
+            }
+            outbound.toggle()
+        }
         b.cue(.lookAtPointer(false))
 
         // 周边返回阶段：按角色可用路径爬回 / 瞬移回 / 飘回 / 跳回

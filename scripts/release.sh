@@ -104,5 +104,10 @@ if [[ -n "$IDENTITY" ]]; then
     spctl -a -vv "$APP" || true
   fi
 fi
-shasum -a 256 "$DMG"
+BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
+UPDATE="build/QuotaIsland-build${BUILD}.zip"
+rm -f "$UPDATE"
+ditto -c -k --keepParent "$APP" "$UPDATE"
+shasum -a 256 "$DMG" "$UPDATE"
+echo "正式 GitHub Release 的附件：$DMG 和 $UPDATE（App 内安装需通过签名和公证验证）。"
 echo "安装包：$DMG"

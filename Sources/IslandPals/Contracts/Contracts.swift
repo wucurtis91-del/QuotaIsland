@@ -43,6 +43,11 @@ enum PalMood: String, Codable {
     case refreshed   // 刚重置：蹦一下、冒星星
 }
 
+enum QuotaOutlook: Equatable {
+    case collecting, stale, unknownReset, empty, flat
+    case projection(emptyAt: Date, pointsPerHour: Double, observedMinutes: Int)
+}
+
 /// 一个额度窗口（比如 Claude 的 5 小时、每周）。
 struct AgentQuota: Identifiable, Equatable {
     var agent: AgentKind
@@ -51,6 +56,7 @@ struct AgentQuota: Identifiable, Equatable {
     var resetsAt: Date?
     var source: String            // 数据从哪来，比如 cross-ai 缓存、agy usage
     var fetchedAt: Date
+    var outlook: QuotaOutlook = .collecting
     var id: String { agent.rawValue + ":" + window }
 }
 

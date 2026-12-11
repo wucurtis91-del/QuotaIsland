@@ -7,6 +7,15 @@ final class SessionStore: ObservableObject {
     @Published private(set) var sessions: [PalSession] = []
     /// 做完的会话保留在任务页底部的「已完成」卡片，不影响 sessions 的语义。
     @Published private(set) var finished: [FinishedCard] = []
+    @Published private(set) var recentEvents: [SessionEvent] = []
+    private var hiddenWorkTurns: [String: Date] = [:]
+
+    private func record(_ session: PalSession, _ message: String, at date: Date = Date()) {
+        guard !session.isDemo else { return }
+        recentEvents.insert(SessionEvent(date: date, agent: session.agent,
+                                         suffix: String(session.sessionId.suffix(6)), message: message), at: 0)
+        if recentEvents.count > 60 { recentEvents.removeLast() }
+    }
     @Published private(set) var burst: Burst?
     @Published private(set) var pops: [Pop] = []
     /// 当前需要用户在小窗里回复的 Grill / 选择 / 权限确认请求。
@@ -43,6 +52,7 @@ final class SessionStore: ObservableObject {
     func arrivedUnseen(_ id: String) -> Bool { unseenSwapIds.contains(id) }
     private var workspaceObservers: [NSObjectProtocol] = []
     private var queue: [Burst] = []
+    private var nextBurstVariant: [AgentKind: [BurstKind: Int]] = [:]
     private var tickTimer: Timer?
     private var demoTimers: [Timer] = []
     private var jumpNoticeWork: DispatchWorkItem?
@@ -255,8 +265,28 @@ final class SessionStore: ObservableObject {
         wakeDormantRequests()       // 里面会调 updateHostPoll
     }
 
+    @Published var workerGroups: [String: CodexWorkerGroup] = [:]
+    private var hiddenWorkerReports: [String: Date] = [:]
+
+    func workerGroup(for session: PalSession) -> CodexWorkerGroup? {
+        guard session.agent == .codex else { return nil }
+        return session.workerParentIDs.sorted().compactMap { workerGroups[$0] }.first
+    }
+
     var visibleSessions: [PalSession] {
-        sessions.filter { settings.isEnabled($0.agent) }
+        let visible = sessions.filter { settings.isEnabled($0.agent) }
+        guard settings.isEnabled(.codex), !workerGroups.isEmpty else { return visible }
+        let linked = Set(visible.filter { $0.agent == .codex }.flatMap(\.workerParentIDs))
+        let unbound = workerGroups.values.filter {
+            $0.reported && !linked.contains($0.parent) && hiddenWorkerReports[$0.parent] != $0.started
+        }.sorted { $0.updated > $1.updated }
+        return visible + unbound.map { group in
+            PalSession(key: "worker-report:" + group.parent, agent: .codex, sessionId: group.parent,
+                       title: L("并行任务组", "Worker group") + " · " + group.parent.suffix(6),
+                       startedAt: group.started, enteredAt: group.started, lastEventAt: group.updated,
+                       activity: .subagent, activityAt: group.updated, hostBundleId: "com.openai.codex",
+                       statusNote: L("父会话尚未匹配", "Parent route not matched"), isPlaceholder: true)
+        }
     }
 
     var visibleFinished: [FinishedCard] {
@@ -289,6 +319,15 @@ final class SessionStore: ObservableObject {
 
     /// 仅从灵动岛移除单张卡片（不影响原会话）。
     func archiveCard(_ key: String) {
+        if key.hasPrefix("worker-report:") {
+            let parent = String(key.dropFirst("worker-report:".count))
+            hiddenWorkerReports[parent] = workerGroups[parent]?.started
+            objectWillChange.send()
+            return
+        }
+        if let session = sessions.first(where: { $0.key == key }), session.isDesktopWorkTurn {
+            hiddenWorkTurns[session.sessionId] = session.startedAt
+        }
         remove(key)
     }
 
@@ -633,27 +672,53 @@ final class SessionStore: ObservableObject {
         func show(_ id: String, _ turn: CodexWorkTurns.Turn) -> String {
             let sid = prefix + id
             let key = "codex:" + sid
-            if let s = sessions.first(where: { $0.key == key }) {
-                if Date().timeIntervalSince(s.lastEventAt) > 60 { touch(key) }
-            } else {
+            let current = sessions.first(where: { $0.key == key })
+            let title = (settings.showSnippets ? turn.metadata?.title : nil) ?? turn.metadata?.project
+                ?? "Codex Work · " + String(id.suffix(6))
+            let signal = turn.lastSignal
+            let unconfirmed = turn.isUnconfirmed(at: Date())
+            let note = unconfirmed ? L("状态待确认 · 最后信号 ", "Unconfirmed · Last signal ")
+                + signal.formatted(date: .omitted, time: .standard) : nil
+            if current == nil {
                 _ = ensure(key, .codex, sid, ["hostBundle": "com.openai.codex"])
-                update(key) { $0.title = "Codex Work Mode"; $0.startedAt = turn.started }
                 if let i = sessions.firstIndex(where: { $0.key == key }), i > 0 {
                     sessions.insert(sessions.remove(at: i), at: 0)
+                }
+            }
+            if current?.workRouteAliases != turn.ids || current?.title != title || current?.statusNote != note || current?.lastEventAt != signal || current?.startedAt != turn.started {
+                update(key) {
+                    $0.workRouteAliases = turn.ids
+                    $0.title = title
+                    $0.statusNote = note
+                    $0.startedAt = turn.started
+                    $0.lastEventAt = signal
+                }
+                if let session = sessions.first(where: { $0.key == key }) {
+                    if current == nil { record(session, L("桌面回合开始", "Desktop turn started"), at: turn.started) }
+                    if unconfirmed && current?.statusNote == nil {
+                        record(session, L("等待新的桌面信号", "Awaiting desktop signal"))
+                    }
                 }
             }
             return key
         }
         for end in completed where end.turn.ids.isDisjoint(with: native) {
             if finished.contains(where: { end.turn.ids.contains($0.session.sessionId) && $0.finishedAt >= end.turn.started }) { continue }
+            guard hiddenWorkTurns[prefix + end.key] != end.turn.started else { continue }
             let key = show(end.key, end.turn)
-            finish(key, agent: .codex, failed: false)
+            finish(key, agent: .codex, failed: false, endedAt: end.date)
         }
         for s in sessions where s.agent == .codex && s.sessionId.hasPrefix(prefix) {
-            if visible[String(s.sessionId.dropFirst(prefix.count))] == nil { remove(s.key) }
+            if visible[String(s.sessionId.dropFirst(prefix.count))] == nil {
+                record(s, L("桌面追踪结束", "Desktop tracking ended"))
+                remove(s.key)
+            }
+        }
+        hiddenWorkTurns = hiddenWorkTurns.filter { sid, started in
+            turns[String(sid.dropFirst(prefix.count))]?.started == started
         }
         for (id, turn) in visible.sorted(by: { $0.value.started < $1.value.started }) {
-            _ = show(id, turn)
+            if hiddenWorkTurns[prefix + id] != turn.started { _ = show(id, turn) }
         }
     }
 
@@ -689,7 +754,8 @@ final class SessionStore: ObservableObject {
             let autoWake = (e["autoWake"] as? Bool) == true
             let newTask = (event == "UserPromptSubmit" && !autoWake) || (event == "PreInvocation" && !existed)
             if newTask { celebratedAt[key] = nil }
-            ensure(key, agent, sid, e)
+            let session = ensure(key, agent, sid, e)
+            if newTask || !existed { record(session, L("接到回合开始事件", "Received turn start")) }
             if event == "UserPromptSubmit" || !existed {
                 update(key) {
                     $0.activity = .thinking
@@ -1134,7 +1200,7 @@ final class SessionStore: ObservableObject {
     }
 
     /// announce = false：悄悄收起（留「已完成」卡片，不播完成动画、不响、不计入庆祝）。
-    private func finish(_ key: String, agent: AgentKind, failed: Bool, announce: Bool = true) {
+    private func finish(_ key: String, agent: AgentKind, failed: Bool, announce: Bool = true, endedAt: Date = Date()) {
         guard let s = sessions.first(where: { $0.key == key }) else { return }
         if !failed, let ask = s.turnAsk, !ask.isEmpty {
             let alreadyNotified = (s.turnAskNotified == ask)
@@ -1163,13 +1229,14 @@ final class SessionStore: ObservableObject {
             }
             return
         }
+        record(s, failed ? L("收到失败事件", "Received failure") : L("收到结束事件", "Received turn end"), at: endedAt)
         let title = titleFor(key)
-        let elapsed = Date().timeIntervalSince(s.startedAt)
+        let elapsed = max(0, endedAt.timeIntervalSince(s.startedAt))
         if settings.keepFinishedCards && !s.isDemo {
             let card = FinishedCard(
                 session: s,
                 title: title,
-                finishedAt: Date(),
+                finishedAt: endedAt,
                 elapsed: elapsed,
                 failed: failed
             )
@@ -1180,14 +1247,20 @@ final class SessionStore: ObservableObject {
             }
         }
         remove(key)
-        guard announce else { return }
+        guard announce else {
+            record(s, L("静默结束", "Ended without alert"))
+            return
+        }
         if !failed { celebratedAt[key] = Date() }
         if failed {
             MascotDirector.shared.noteError(agent)
             enqueue(Burst(kind: .error, agent: agent, title: L("\(agent.displayName) 出错了", "\(agent.displayName) failed"), subtitle: L("「\(clip(title, 14))」停下来了", "“\(clip(title, 16))” stopped"), duration: 3.6, sourceSession: s))
             return
         }
-        guard elapsed >= settings.celebrateMinSeconds else { return }
+        guard elapsed >= settings.celebrateMinSeconds else {
+            record(s, L("低于完成提醒时长", "Below completion alert threshold"))
+            return
+        }
         enqueue(Burst(kind: .done, agent: agent, title: L("\(agent.displayName) 完成啦", "\(agent.displayName) finished"),
                       subtitle: L("「\(clip(title, 12))」· 用时 \(durationText(elapsed))", "“\(clip(title, 14))” · \(durationText(elapsed))"), duration: 4.2, sourceSession: s))
         if !s.isDemo {
@@ -1214,22 +1287,47 @@ final class SessionStore: ObservableObject {
     // MARK: - 大动画排队
 
     private func enqueue(_ b: Burst) {
-        guard b.isBirthday || settings.isEnabled(b.agent) else { return }
-        var adjusted = b
-        if !b.isBirthday {
-            adjusted.duration = MascotPacks.burstDuration(for: b.agent, kind: b.kind, base: b.duration)
+        guard b.isBirthday || settings.isEnabled(b.agent) else {
+            if b.kind == .done, let s = b.sourceSession { record(s, L("该 AI 的提醒已关闭", "Agent alerts disabled")) }
+            return
         }
-        if burst == nil { var nb = adjusted; nb.start = Date(); burst = nb; return }
-        if queue.count < 4 { queue.append(adjusted) }
+        var adjusted = b
+        if b.kind == .done || b.kind == .waiting {
+            let variant = nextBurstVariant[b.agent]?[b.kind] ?? 0
+            adjusted.animationVariant = variant
+            nextBurstVariant[b.agent, default: [:]][b.kind] = variant + 1
+        }
+        if !b.isBirthday {
+            adjusted.duration = MascotPacks.burstDuration(for: b.agent, kind: b.kind, base: b.duration, variant: adjusted.animationVariant)
+        }
+        if burst == nil {
+            present(adjusted, at: Date())
+        } else if queue.count < 4 {
+            queue.append(adjusted)
+            if b.kind == .done, let s = b.sourceSession { record(s, L("完成提醒已排队", "Completion alert queued")) }
+        } else if b.kind == .done, let s = b.sourceSession {
+            record(s, L("提醒队列已满", "Alert queue full"))
+        }
+    }
+
+    private func present(_ item: Burst, at now: Date) {
+        var next = item
+        next.start = now
+        burst = next
+        if next.kind == .done, let session = next.sourceSession {
+            record(session, L("已触发完成动画", "Completion animation triggered"), at: now)
+        }
     }
 
     private func tick() {
         let now = Date()
         if let b = burst, now.timeIntervalSince(b.start) > b.duration {
-            if queue.isEmpty { burst = nil } else { var nb = queue.removeFirst(); nb.start = now; burst = nb }
+            if queue.isEmpty { burst = nil } else { present(queue.removeFirst(), at: now) }
         }
         if !pops.isEmpty { pops.removeAll { now.timeIntervalSince($0.start) > 1.6 } }
         let stale = sessions.filter {
+            // The desktop watcher owns this lifetime. A quiet turn can run for hours.
+            if $0.isDesktopWorkTurn { return false }
             // 等你的、回合停了但后台还在跑的，都可能很久没有新事件，别当成没人管的旧卡片收掉
             let limit: TimeInterval = $0.isDemo ? demoStaleAfter
                 : (($0.waiting || $0.statusNote != nil) ? waitingStaleAfter : staleAfter)

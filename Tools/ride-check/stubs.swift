@@ -10,5 +10,8 @@ enum StageSpriteCache {
     static func clipDuration(for: AgentKind, path: String) -> Double? { nil }
     static func clipContent(for: AgentKind, path: String, elapsed: Double) -> ClipFrame? { nil }
 }
-public enum Ease { case easeOut, easeInOut
-    public func apply(_ t: CGFloat) -> CGFloat { let x = max(0, min(1, t)); switch self { case .easeOut: return 1 - (1 - x) * (1 - x); case .easeInOut: return x * x * (3 - 2 * x) } } }
+extension PalFrame {
+    static func bodySize(agent: AgentKind, cell: CGFloat) -> CGSize {
+        CGSize(width: 11 * cell, height: 10 * cell)
+    }
+}

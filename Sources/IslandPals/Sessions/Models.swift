@@ -93,6 +93,16 @@ struct PalSession: Identifiable, Equatable {
     /// 卡片没带原会话时临时拼出来的占位会话（sessionId "default"），没有可定位的目标，只叫软件到前台。
     var isPlaceholder: Bool = false
     var id: String { key }
+    var workRouteAliases: Set<String> = []
+    var workerParentIDs: Set<String> {
+        var ids = workRouteAliases
+        ids.insert(sessionId)
+        return Set(ids.compactMap { raw in
+            guard let last = raw.split(separator: ":").last, let uuid = UUID(uuidString: String(last)) else { return nil }
+            return uuid.uuidString.lowercased()
+        })
+    }
+    var isDesktopWorkTurn: Bool { agent == .codex && sessionId.hasPrefix("work-mode:") }
 }
 
 /// 做完的会话在任务列表里保留的「已完成」卡片（跳转仍使用原会话的路由字段）。
@@ -133,6 +143,7 @@ struct Burst: Identifiable, Equatable {
     var jumpLabel: String? = nil
     /// 生日彩蛋卡片标记（复用 .hello 三只同台，不新增 BurstKind）。
     var isBirthday: Bool = false
+    var animationVariant: Int = 0
 }
 
 enum PopKind { case step, commit }

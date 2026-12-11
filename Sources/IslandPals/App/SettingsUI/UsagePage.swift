@@ -146,10 +146,14 @@ struct UsagePageView: View {
     }
 
     private func quotas(for agent: AgentKind) -> [AgentQuota] {
+        let live = monitor.quotas.filter { $0.agent == agent }
         let extra = analytics.summary(for: agent).extraWindows
         if !extra.isEmpty {
             return extra.map { w in
-                AgentQuota(
+                if let measured = live.first(where: {
+                    $0.window == w.title && $0.resetsAt == w.resetsAt && $0.remainingPercent == w.remainingPercent
+                }) { return measured }
+                return AgentQuota(
                     agent: agent,
                     window: w.title,
                     remainingPercent: w.remainingPercent,
@@ -159,7 +163,7 @@ struct UsagePageView: View {
                 )
             }
         }
-        return monitor.quotas.filter { $0.agent == agent }
+        return live
     }
 
     private func computeSnapshot() -> UsagePageSnapshot {
@@ -275,6 +279,44 @@ struct UsagePageView: View {
 
 // MARK: - 窗口进度行
 
+private extension AgentQuota {
+    var runsOutBeforeReset: Bool {
+        switch outlook {
+        case .empty: return true
+        case .projection(let emptyAt, _, _): return resetsAt.map { emptyAt < $0 } ?? false
+        default: return false
+        }
+    }
+
+    var outlookText: String {
+        switch outlook {
+        case .collecting: return L("预测数据不足", "Gathering history")
+        case .stale: return L("等待读数更新", "Awaiting fresh data")
+        case .unknownReset: return L("重置时间未知", "Reset time unknown")
+        case .empty: return L("额度已用完", "Quota exhausted")
+        case .flat: return L("近期用量持平", "No recent drop")
+        case .projection:
+            return runsOutBeforeReset ? L("预计提前用完", "May run out early") : L("预计够用到重置", "On track for reset")
+        }
+    }
+
+    var outlookDetail: String {
+        switch outlook {
+        case .collecting:
+            return L("预测至少需要三次新读数，覆盖 30 分钟。", "Needs three fresh readings spanning at least 30 minutes.")
+        case .projection(let emptyAt, let rate, let minutes):
+            let pace = String(format: "%.1f", rate)
+            let basis = L("近 \(minutes) 分钟平均每小时消耗 \(pace) 个百分点。", "Over \(minutes) min, usage averaged \(pace) percentage points per hour.")
+            if runsOutBeforeReset {
+                let time = emptyAt.formatted(date: .abbreviated, time: .shortened)
+                return basis + " " + L("按此速度，预计在 \(time) 用完。", "At this pace, quota runs out around \(time).")
+            }
+            return basis + " " + outlookText
+        default: return outlookText
+        }
+    }
+}
+
 private struct AgentWindowRow: View {
     let quota: AgentQuota
     let accent: Color
@@ -283,6 +325,7 @@ private struct AgentWindowRow: View {
     var resetWidth: CGFloat = 68
     var spacing: CGFloat = 10
     var twoLine: Bool = false
+    var showOutlook = false
 
     var body: some View {
         let pct = max(0, min(100, Int(quota.remainingPercent.rounded())))
@@ -328,8 +371,18 @@ private struct AgentWindowRow: View {
                     .lineLimit(1)
                     .frame(width: resetWidth, alignment: .trailing)
             }
+            if showOutlook {
+                Text(quota.outlookText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(quota.runsOutBeforeReset ? Night.red : Night.ink3)
+                    .lineLimit(1)
+                    .frame(width: 110, alignment: .trailing)
+            }
         }
         .frame(height: twoLine ? 24 : 18)
+        .help(quota.outlookDetail)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(quota.outlookDetail)
     }
 }
 
@@ -376,9 +429,11 @@ private struct AgentQuotaBlock: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(Night.ink)
                             .lineLimit(1)
-                        Text(UsageNaming.statusWord(for: tight?.remainingPercent))
+                        let risk = quotas.first(where: \.runsOutBeforeReset)
+                        Text(risk.map { UsageNaming.shortWindow($0.window) + " · " + $0.outlookText }
+                             ?? UsageNaming.statusWord(for: tight?.remainingPercent))
                             .font(.system(size: 11))
-                            .foregroundStyle(isLow ? Night.red : Night.ink3)
+                            .foregroundStyle(risk != nil || isLow ? Night.red : Night.ink3)
                             .lineLimit(1)
                     }
                     .padding(.bottom, 2)
@@ -538,8 +593,8 @@ private struct AgentQuotaBlockFocused: View {
                                     tight: q.id == tight?.id,
                                     nameWidth: 68,
                                     resetWidth: 74,
-                                    spacing: 12,
-                                    twoLine: false
+                                    spacing: 8,
+                                    showOutlook: true
                                 )
                             }
                         }

@@ -58,7 +58,6 @@ final class EscapeDirector {
     // 冷却与硬上限记录
     private var lastPerimeterAt: Double = -Double.infinity
     private var lastFullScreenAt: Double = -Double.infinity
-    private var fullScreenStarts: [Double] = []
     private var evaluating = false
     private var abortGeneration: Int = 0
 
@@ -67,8 +66,8 @@ final class EscapeDirector {
     private var triggeredWaitingKeys: [String: Date] = [:]
     private var pendingCelebration: (agent: AgentKind, expiresAt: Double)?
 
-    // 定时器：每分钟 tick 仅在功能开启且未开减弱动态效果时存在；0.5s 检查仅在出走期间存在。
-    private var minuteTimer: DispatchSourceTimer?
+    // 出岛定时器仅在自动出岛开启时运行；快速检查仅在角色出岛期间运行。
+    private var outingTimer: DispatchSourceTimer?
     private var quickCheckTimer: DispatchSourceTimer?
 
     private var bag = Set<AnyCancellable>()
@@ -87,11 +86,11 @@ final class EscapeDirector {
         self.host = host
         self.store = store
         setupObservers()
-        syncMinuteTimer()
+        syncOutingTimer()
     }
 
     deinit {
-        stopMinuteTimer()
+        stopOutingTimer()
         stopQuickCheckTimer()
         teardownActive(restoreIsland: true)
         if let o = screenObserver { NotificationCenter.default.removeObserver(o) }
@@ -180,16 +179,24 @@ final class EscapeDirector {
         tryConsumePendingCelebration()
     }
 
-    /// 每分钟由定时器触发一次：检查两档冷却、随机概率与「等太久没人理」事件。
-    func tick() {
+    /// 按用户选择的间隔出岛，或沿用自然模式的冷却、概率和等待事件。
+    private func tick() {
         let now = CACurrentMediaTime()
         guard isFeatureAllowed else {
-            syncMinuteTimer()
+            syncOutingTimer()
             return
         }
         guard now - launchTime >= Self.startupGraceSeconds else { return }
         guard !isOut, !evaluating else { return }
         guard let host, host.canStartEscape else { return }
+
+        if Settings.shared.outingIntervalMinutes > 0 {
+            guard let agent = host.candidateEscapeAgent() else { return }
+            // In mixed mode alternate ranges on successful departures.
+            let full = Settings.shared.stageEscapeMode == .fullScreen && lastFullScreenAt <= lastPerimeterAt
+            beginEvaluation(agent: agent, tier: full ? .fullScreen : .perimeter, isEventTrigger: false)
+            return
+        }
 
         // 1. 事件触发：有会话等你很久没人理（≥ 3 分钟），受 6 分钟周边冷却约束
         if let waitAgent = longWaitingAgent() {
@@ -204,11 +211,9 @@ final class EscapeDirector {
 
         guard let agent = host.candidateEscapeAgent() else { return }
 
-        // 2. 满屏档（需用户选「偶尔满屏跑」、过 60 分钟冷却且近 1 小时未超 1 次硬上限）
+        // 自然出岛时，满屏巡游的最短间隔为一小时。
         let mode = Settings.shared.stageEscapeMode
-        pruneFullScreenHistory(now: now)
         if mode == .fullScreen,
-           fullScreenStarts.isEmpty,
            (now - lastFullScreenAt) >= Self.fullScreenCooldownSeconds,
            Double.random(in: 0..<1) < Self.fullScreenProbabilityPerMinute {
             beginEvaluation(agent: agent, tier: .fullScreen, isEventTrigger: false)
@@ -234,13 +239,21 @@ final class EscapeDirector {
             .sink { [weak self] mode in
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.syncMinuteTimer()
+                    self.syncOutingTimer()
                     if mode == .off {
                         self.abort("setting off")
                     } else if mode == .perimeter, self.active?.tier == .fullScreen {
                         self.abort("setting perimeter only")
                     }
                 }
+            }
+            .store(in: &bag)
+
+        Settings.shared.$outingIntervalMinutes
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.syncOutingTimer() }
             }
             .store(in: &bag)
 
@@ -298,32 +311,30 @@ final class EscapeDirector {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.syncMinuteTimer()
+            self.syncOutingTimer()
             if Etiquette.reduceMotion {
                 self.abort("reduce motion enabled")
             }
         }
     }
 
-    private func syncMinuteTimer() {
-        if isFeatureAllowed {
-            if minuteTimer == nil {
-                let t = DispatchSource.makeTimerSource(queue: .main)
-                t.schedule(deadline: .now() + 60.0, repeating: 60.0, leeway: .seconds(5))
-                t.setEventHandler { [weak self] in
-                    self?.tick()
-                }
-                t.resume()
-                minuteTimer = t
-            }
-        } else {
-            stopMinuteTimer()
-        }
+    private func syncOutingTimer() {
+        stopOutingTimer()
+        guard isFeatureAllowed else { return }
+        let interval = Settings.shared.outingIntervalMinutes * 60
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        // A blocked scheduled outing retries once the user is available. Its next
+        // full interval starts on return, so missed outings never accumulate.
+        t.schedule(deadline: .now() + (interval > 0 ? interval : 60),
+                   repeating: interval > 0 ? 10 : 60, leeway: .seconds(1))
+        t.setEventHandler { [weak self] in self?.tick() }
+        outingTimer = t
+        t.resume()
     }
 
-    private func stopMinuteTimer() {
-        minuteTimer?.cancel()
-        minuteTimer = nil
+    private func stopOutingTimer() {
+        outingTimer?.cancel()
+        outingTimer = nil
     }
 
     private func startQuickCheckTimer() {
@@ -434,7 +445,7 @@ final class EscapeDirector {
 
     private func triggerEventPerimeter(agent: AgentKind) {
         let now = CACurrentMediaTime()
-        guard isFeatureAllowed,
+        guard isFeatureAllowed, Settings.shared.outingIntervalMinutes == 0,
               now - launchTime >= Self.startupGraceSeconds,
               !isOut, !evaluating,
               (now - lastPerimeterAt) >= Self.eventPerimeterCooldownSeconds,
@@ -464,10 +475,6 @@ final class EscapeDirector {
             }
         }
         return nil
-    }
-
-    private func pruneFullScreenHistory(now: Double) {
-        fullScreenStarts.removeAll { now - $0 >= Self.fullScreenCooldownSeconds }
     }
 
     // MARK: - 后台礼仪检查与启动
@@ -525,8 +532,8 @@ final class EscapeDirector {
             guard isFeatureAllowed else { return }
             if tier == .fullScreen {
                 guard Settings.shared.stageEscapeMode == .fullScreen else { return }
-                pruneFullScreenHistory(now: now)
-                guard fullScreenStarts.isEmpty else { return }
+                if Settings.shared.outingIntervalMinutes == 0,
+                   now - lastFullScreenAt < Self.fullScreenCooldownSeconds { return }
             }
         }
         guard let preBox = host.mascotBox(for: agent), preBox.displayID == expectedDisplayID else { return }
@@ -560,7 +567,6 @@ final class EscapeDirector {
                     self.lastPerimeterAt = launchNow
                 case .fullScreen:
                     self.lastFullScreenAt = launchNow
-                    self.fullScreenStarts.append(launchNow)
                     if !isEventTrigger {
                         self.lastPerimeterAt = max(self.lastPerimeterAt, launchNow - Self.perimeterCooldownSeconds * 0.5)
                     }
@@ -580,6 +586,7 @@ final class EscapeDirector {
             var opts = EscapeScript.Options()
             opts.islandCell = box.cell
             opts.stageCell = 3.0
+            opts.staySeconds = Settings.shared.outingStaySeconds
             let timeline: Timeline = (tier == .perimeter)
                 ? EscapeScript.perimeter(agent: agent, start: islandFeet, world: world, options: opts)
                 : EscapeScript.fullScreen(agent: agent, start: islandFeet, world: world, options: opts)
@@ -920,7 +927,9 @@ final class EscapeDirector {
         let body: PalBody = nearest.map { PalBody.standing(on: $0, x: pos.x) }
             ?? PalBody(pos: pos, vel: .zero, grounded: false, ledge: nil, bounces: 0)
         let behavior = PalBehavior(body: body, now: now, config: cfg)
-        cur.phase = .live(behavior: behavior, enteredAt: now, minStay: minStay, maxStay: 42.0, starsOn: false)
+        let stay = Settings.shared.outingStaySeconds
+        cur.phase = .live(behavior: behavior, enteredAt: now, minStay: stay > 0 ? stay : minStay,
+                          maxStay: stay > 0 ? stay + 5 : 42, starsOn: false)
     }
 
     private func beginHoming(cur: ActiveOuting, from: CGPoint, fromCell: CGFloat, now: Double) {
@@ -987,6 +996,9 @@ final class EscapeDirector {
         cur.fx.removeAll()
         cur.hit.close()
         cur.stage.close()
+        if !cur.isDemo, outingTimer != nil, Settings.shared.outingIntervalMinutes > 0 {
+            syncOutingTimer()
+        }
         if restoreIsland {
             host?.freezeMascot(cur.agent, frozen: false)
             host?.setMascotHidden(cur.agent, hidden: false)

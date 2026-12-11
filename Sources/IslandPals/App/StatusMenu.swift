@@ -198,6 +198,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(toggle(L("跨桌面 Grill 快捷回复弹窗", "Cross-Space Quick Reply"), settings.autoQuickReply, #selector(toggleQuickReply)))
         menu.addItem(toggle(L("开机自动启动", "Launch at Login"), SMAppService.mainApp.status == .enabled, #selector(toggleLogin)))
         menu.addItem(.separator())
+        let update = NSMenuItem(title: ReleaseUpdater.shared.menuTitle, action: #selector(checkForUpdates), keyEquivalent: "")
+        update.target = self
+        menu.addItem(update)
+        ReleaseUpdater.shared.refreshMenuItem(update)
         let quit = NSMenuItem(title: L("退出 QuotaIsland", "Quit QuotaIsland"), action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
@@ -281,5 +285,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             NSWorkspace.shared.open(u)
         }
     }
+    @MainActor @objc private func checkForUpdates() { ReleaseUpdater.shared.check() }
     @objc private func quit() { NSApp.terminate(nil) }
 }
