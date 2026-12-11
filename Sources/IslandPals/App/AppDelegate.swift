@@ -6,7 +6,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = IslandModel()
     let server = EventServer()
     let watcher = ClaudeDesktopWatcher()
-    let workerMonitor = CodexWorkerMonitor()
     let workConsent = WorkConsentWatcher()
     let codexWork = CodexWorkWatcher()
     var island: IslandWindowController?
@@ -48,7 +47,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         codexWork.start()
         workConsent.onChange = { [weak self] in self?.store.updateWorkConsent($0) }
         workConsent.start()
-        workerMonitor.start(store: store)
 
         server.onEvent = { [weak self] e in
             if (e["event"] as? String) == "OpenMainWindow" {

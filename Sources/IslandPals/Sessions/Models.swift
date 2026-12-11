@@ -93,15 +93,6 @@ struct PalSession: Identifiable, Equatable {
     /// 卡片没带原会话时临时拼出来的占位会话（sessionId "default"），没有可定位的目标，只叫软件到前台。
     var isPlaceholder: Bool = false
     var id: String { key }
-    var workRouteAliases: Set<String> = []
-    var workerParentIDs: Set<String> {
-        var ids = workRouteAliases
-        ids.insert(sessionId)
-        return Set(ids.compactMap { raw in
-            guard let last = raw.split(separator: ":").last, let uuid = UUID(uuidString: String(last)) else { return nil }
-            return uuid.uuidString.lowercased()
-        })
-    }
     var isDesktopWorkTurn: Bool { agent == .codex && sessionId.hasPrefix("work-mode:") }
 }
 

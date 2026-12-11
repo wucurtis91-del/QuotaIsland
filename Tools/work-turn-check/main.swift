@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 
 let sample = "2000-01-01T00:00:00.000Z info "
 let route = sample + "[browser-session-registry] IAB_LIFECYCLE "
@@ -55,20 +54,6 @@ precondition(state.drainCompletions().isEmpty && state.turns[second] != nil)
 event(completion + " rendererWebContentsId=1")
 event((cancel + second).replacingOccurrences(of: "00:00:00", with: "00:00:05"))
 precondition(state.drainCompletions().isEmpty)
-// Exact ID matching even when a different project is the most recent one.
-let database = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
-defer { try? FileManager.default.removeItem(at: database) }
-var db: OpaquePointer?
-precondition(sqlite3_open(database.path, &db) == SQLITE_OK)
-let threadID = UUID().uuidString
-let sql = "CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, cwd TEXT); " +
-    "INSERT INTO threads VALUES ('\(threadID)', 'Test title', '/tmp/My Project'); " +
-    "INSERT INTO threads VALUES ('\(UUID().uuidString)', 'Other title', '/tmp/Other');"
-precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
-sqlite3_close(db)
-let meta = CodexThreadMetadata.lookup(ids: [threadID], database: database)
-precondition(meta?.project == "My Project" && meta?.title == "Test title")
-precondition(CodexThreadMetadata.lookup(ids: [UUID().uuidString], database: database) == nil)
 let launch = "codex-desktop-" + UUID().uuidString
 precondition(CodexWorkWatcher.familyPrefix(launch + "-123-t0-i1-000000-0.log", pid: 123) == launch + "-")
 precondition(CodexWorkWatcher.familyPrefix(launch + "-321-t0-i1-000000-0.log", pid: 123) == nil)

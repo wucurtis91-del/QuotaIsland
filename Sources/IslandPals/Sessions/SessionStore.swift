@@ -287,28 +287,8 @@ final class SessionStore: ObservableObject {
         wakeDormantRequests()       // 里面会调 updateHostPoll
     }
 
-    @Published var workerGroups: [String: CodexWorkerGroup] = [:]
-    private var hiddenWorkerReports: [String: Date] = [:]
-
-    func workerGroup(for session: PalSession) -> CodexWorkerGroup? {
-        guard session.agent == .codex else { return nil }
-        return session.workerParentIDs.sorted().compactMap { workerGroups[$0] }.first
-    }
-
     var visibleSessions: [PalSession] {
-        let visible = sessions.filter { settings.isEnabled($0.agent) }
-        guard settings.isEnabled(.codex), !workerGroups.isEmpty else { return visible }
-        let linked = Set(visible.filter { $0.agent == .codex }.flatMap(\.workerParentIDs))
-        let unbound = workerGroups.values.filter {
-            $0.reported && !linked.contains($0.parent) && hiddenWorkerReports[$0.parent] != $0.started
-        }.sorted { $0.updated > $1.updated }
-        return visible + unbound.map { group in
-            PalSession(key: "worker-report:" + group.parent, agent: .codex, sessionId: group.parent,
-                       title: L("并行任务组", "Worker group") + " · " + group.parent.suffix(6),
-                       startedAt: group.started, enteredAt: group.started, lastEventAt: group.updated,
-                       activity: .subagent, activityAt: group.updated, hostBundleId: "com.openai.codex",
-                       statusNote: L("父会话尚未匹配", "Parent route not matched"), isPlaceholder: true)
-        }
+        sessions.filter { settings.isEnabled($0.agent) }
     }
 
     var visibleFinished: [FinishedCard] {
@@ -346,12 +326,6 @@ final class SessionStore: ObservableObject {
 
     /// 仅从灵动岛移除单张卡片（不影响原会话）。
     func archiveCard(_ key: String) {
-        if key.hasPrefix("worker-report:") {
-            let parent = String(key.dropFirst("worker-report:".count))
-            hiddenWorkerReports[parent] = workerGroups[parent]?.started
-            objectWillChange.send()
-            return
-        }
         if let session = sessions.first(where: { $0.key == key }), session.isDesktopWorkTurn {
             hiddenWorkTurns[session.sessionId] = session.startedAt
         }
@@ -700,8 +674,7 @@ final class SessionStore: ObservableObject {
             let sid = prefix + id
             let key = "codex:" + sid
             let current = sessions.first(where: { $0.key == key })
-            let title = (settings.showSnippets ? turn.metadata?.title : nil) ?? turn.metadata?.project
-                ?? "Codex Work · " + String(id.suffix(6))
+            let title = "Codex Work Mode"
             let signal = turn.lastSignal
             let unconfirmed = turn.isUnconfirmed(at: Date())
             let note = unconfirmed ? L("状态待确认 · 最后信号 ", "Unconfirmed · Last signal ")
@@ -712,9 +685,8 @@ final class SessionStore: ObservableObject {
                     sessions.insert(sessions.remove(at: i), at: 0)
                 }
             }
-            if current?.workRouteAliases != turn.ids || current?.title != title || current?.statusNote != note || current?.lastEventAt != signal || current?.startedAt != turn.started {
+            if current?.title != title || current?.statusNote != note || current?.lastEventAt != signal || current?.startedAt != turn.started {
                 update(key) {
-                    $0.workRouteAliases = turn.ids
                     $0.title = title
                     $0.statusNote = note
                     $0.startedAt = turn.started

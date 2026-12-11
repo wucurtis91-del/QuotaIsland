@@ -895,7 +895,6 @@ struct PeekContainerView: View {
                                 Text("\(store.visibleSessions.count)")
                                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
                                     .foregroundStyle(on ? Pal.ink : Pal.ink2)
-                                    .help(L("会话卡片数；各会话的并行助手分别列出", "Session cards; worker counts appear on each parent"))
                             }
                         }
                     }
@@ -1266,8 +1265,6 @@ struct PeekTasksView: View {
                 onRemove: {
                     triggerSingleRemove(key: s.key, isFinished: false)
                 },
-                workerGroup: store.workerGroup(for: s),
-                workerDataUnavailable: s.isDesktopWorkTurn && store.workerGroup(for: s) == nil,
                 isSelected: model.mascotSelection.contains(s.key),
                 isOut: model.mascotsOut.contains(s.key),
                 onTileFrame: { [model] f in
@@ -2265,9 +2262,6 @@ struct SessionJumpRow: View {
     let onJump: () -> Void
     let onRemove: () -> Void
     /// 按 ⌘ 点选中了（拖其中一只，选中的一起出去）。
-    var workerGroup: CodexWorkerGroup? = nil
-    var workerDataUnavailable = false
-    @State private var showsWorkers = false
     var isSelected: Bool = false
     /// 已经被拖到屏幕上：小格里只留淡影。
     var isOut: Bool = false
@@ -2403,24 +2397,6 @@ struct SessionJumpRow: View {
             }
             .buttonStyle(.plain)
 
-            if workerGroup != nil || workerDataUnavailable {
-                Button {
-                    showsWorkers.toggle()
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(L("子任务", "Workers"))
-                        if let group = workerGroup {
-                            Text("\(group.running)/\(group.workers.count)").monospacedDigit()
-                        } else {
-                            Text("–")
-                        }
-                    }
-                    .font(Pal.label()).foregroundStyle(Pal.ink2)
-                }
-                .buttonStyle(.plain)
-                .help(L("运行中 / 已记录子任务", "Running / recorded subtasks"))
-                .popover(isPresented: $showsWorkers) { CodexWorkerList(group: workerGroup) }
-            }
             if showJumpButton {
                 PalGlassGroup(spacing: 6) {
                     HStack(spacing: 6) {

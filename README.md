@@ -133,15 +133,3 @@ defaults write com.keao.islandpals monitor.codexAppServer -bool false
 [MIT License](LICENSE)
 
 离线时，小组件保留全彩模式下的原色和正常亮度，用睡姿和时间提示表示离线。仅打开第二份应用不会改变主实例的在线状态。
-
-### Work Mode 并行子任务
-
-任务卡上的子任务按钮可查看各个助手的状态。本机 Codex 按线程关系和子会话的开始、结束记录识别助手。云端 Work Mode 只把部分运行事件同步到 Mac。父任务在创建、完成、失败或停止助手后，可以用仓库里的脚本上报一份完整快照；脚本从父会话环境读取 `CODEX_THREAD_ID`。安装版的脚本位于 `/Applications/IslandPals.app/Contents/Resources/report_work_children.py`。仓库中可这样运行：
-
-```sh
-python3 scripts/report_work_children.py --run 20261211060000 --revision 1 --child animation=running --child tests=running
-python3 scripts/report_work_children.py --run 20261211060000 --revision 2 --child animation=done --child tests=running
-python3 scripts/report_work_children.py --run 20261211060000 --revision 3 --end
-```
-
-`--run` 是每轮递增的编号，`--revision` 每次递增。状态支持 `running`、`done`、`failed`、`stopped`、`unknown`。只写简短的任务名称。快照保存在当前 macOS 用户专用的临时目录，15 分钟未更新即失效。长任务可在确认状态后发送新快照。未收到可核对的父会话路由时，岛上单独列出这个上报组。

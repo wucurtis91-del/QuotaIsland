@@ -78,11 +78,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                 row.target = self
                 menu.insertItem(row, at: index + 1)
             }
-            var label = "   ↗ \(session.agent.displayName)：\(session.title)"
-            if let group = store.workerGroup(for: session) {
-                label += L(" · 子任务 \(group.running)/\(group.workers.count) 运行中",
-                           " · \(group.running)/\(group.workers.count) workers running")
-            }
+            let label = "   ↗ \(session.agent.displayName)：\(session.title)"
             if row.title != label { row.title = label }
             if row.representedObject as? String != session.key { row.representedObject = session.key }
         }

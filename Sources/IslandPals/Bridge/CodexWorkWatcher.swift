@@ -9,7 +9,6 @@ struct CodexWorkTurns {
         let renderer: String?
         var possibleCompletion: Date?
         var latestSignal: Date?
-        var metadata: CodexThreadMetadata?
 
         var lastSignal: Date { latestSignal ?? started }
         func isUnconfirmed(at now: Date) -> Bool { now.timeIntervalSince(lastSignal) >= 600 }
@@ -139,18 +138,6 @@ final class CodexWorkWatcher {
     private let launched = Date()
     private var processStart = Date.distantPast
     private var nextLogDiscovery = Date.distantPast
-    private let database = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/state_5.sqlite")
-    private var metadata: [Set<String>: CodexThreadMetadata] = [:]
-    private var checkedIDs = Set<Set<String>>()
-    private var nextMetadataCheck = Date.distantPast
-
-    private func titleInfo(for ids: Set<String>) -> CodexThreadMetadata? {
-        if checkedIDs.insert(ids).inserted {
-            metadata[ids] = CodexThreadMetadata.lookup(ids: ids, database: database)
-        }
-        return metadata[ids]
-    }
-
     // The main process and its helper have different PIDs but the same launch UUID.
     // Selecting all t0 logs by date alone can import another running desktop instance.
     static func familyPrefix(_ filename: String, pid: pid_t) -> String? {
@@ -203,7 +190,7 @@ final class CodexWorkWatcher {
             .appendingPathComponent("Library/Application Support/Codex/SingletonLock")
         guard let owner = try? FileManager.default.destinationOfSymbolicLink(atPath: lock.path),
               let dash = owner.lastIndex(of: "-"),
-              owner[..<dash] == ProcessInfo.processInfo.hostName,
+              String(owner[..<dash]).caseInsensitiveCompare(ProcessInfo.processInfo.hostName) == .orderedSame,
               let pid = pid_t(owner[owner.index(after: dash)...]), pid > 1,
               kill(pid, 0) == 0 || errno == EPERM else { return nil }
         return pid
@@ -243,22 +230,9 @@ final class CodexWorkWatcher {
             // including startup recovery, before publishing a single coherent snapshot.
             for line in events.sorted() { turns.consume(line[...], since: processStart) }
         }
-        if now >= nextMetadataCheck {
-            checkedIDs.removeAll()
-            metadata.removeAll()
-            nextMetadataCheck = now.addingTimeInterval(60)
-        }
-        let completed = turns.drainCompletions().filter { $0.date >= launched }.map { end in
-            var turn = end.turn
-            turn.metadata = titleInfo(for: turn.ids)
-            return CodexWorkTurns.Completion(key: end.key, turn: turn, date: end.date)
-        }
+        let completed = turns.drainCompletions().filter { $0.date >= launched }
         if wasActive || !turns.turns.isEmpty || !completed.isEmpty {
-            let snapshot = turns.turns.mapValues { value in
-                var turn = value
-                turn.metadata = titleInfo(for: value.ids)
-                return turn
-            }
+            let snapshot = turns.turns
             DispatchQueue.main.async { [weak self] in self?.onUpdate?(snapshot, completed) }
         }
     }

@@ -28,8 +28,6 @@ else
   cp "$BIN/IslandPalsWidgetExtension" "$WIDGET_APPEX/Contents/MacOS/IslandPalsWidgetExtension"
 fi
 
-cp scripts/report_work_children.py "$APP/Contents/Resources/report_work_children.py"
-
 if [[ -f "Resources/AppIcon.icns" ]]; then
   cp "Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
@@ -42,7 +40,7 @@ if [[ -d "Resources/Mascots" ]]; then
 fi
 
 VERSION="0.3.2"
-BUILD="83"
+BUILD="84"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
