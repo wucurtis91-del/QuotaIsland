@@ -166,6 +166,100 @@ final class CrossAITeamTests: XCTestCase {
         XCTAssertNil(store.burst)
     }
 
+    private func checkSnapshot(_ changes: [String:Any]) throws -> CrossAITeam {
+        var data: [String:Any] = [
+            "status":"done", "verdict":"verified", "total":1, "completed":1, "unread":0,
+            "tasks":[["id":"check","owner":"local","title":"Check","status":"done"]]
+        ]
+        data.merge(changes) { _,new in new }
+        try publish("t-00000000000001",data)
+        return try XCTUnwrap(CrossAITeamReader.load(root:root,now:now).first)
+    }
+
+    func testPendingUnconfirmedAndFailedCICannotBeClosedByLocalVerification() throws {
+        for ci in ["pending","unknown","failed","unexpected"] {
+            let run = try checkSnapshot(["ci_status":ci])
+            XCTAssertFalse(run.closed,ci)
+            XCTAssertTrue(run.needsAttention,ci)
+        }
+        let routed = try checkSnapshot(["ci_status":"failed","status":"ready","verdict":"needs-attention",
+            "completed":0,"tasks":[["id":"change","title":"Fix","owner":"claude","status":"ready"]]])
+        XCTAssertTrue(routed.needsAttention)
+        XCTAssertEqual(routed.badge,.ciFailed)
+        XCTAssertEqual(try checkSnapshot(["status":"blocked","ci_status":"pending"]).badge,.ciPending)
+        XCTAssertEqual(try checkSnapshot(["status":"blocked","ci_status":"unknown"]).badge,.ciUnknown)
+        XCTAssertEqual(try checkSnapshot(["status":"ready","verdict":"needs-attention"]).badge,.review)
+        XCTAssertNil(store.burst)
+    }
+
+    func testDoneWithUnreadRemainsVisibleUntilRead() throws {
+        settings.keepFinishedCards = false
+        let team = try checkSnapshot(["unread":1])
+        XCTAssertTrue(team.needsAttention)
+        XCTAssertNotNil(team.visible(using:settings))
+        XCTAssertEqual(CrossAITeamReader.load(root:root,now:now.addingTimeInterval(13*3600)).first?.id,team.id)
+        settings.setFocus(.presentation)
+        XCTAssertNil(team.visible(using:settings))
+        settings.setFocus(.normal)
+        let read = try checkSnapshot(["unread":0])
+        XCTAssertFalse(read.needsAttention)
+        XCTAssertNil(read.visible(using:settings))
+        XCTAssertNil(store.burst)
+    }
+
+    func testQuestionIsStillPendingAfterReadWhileWorkerIsRunning() throws {
+        let running = ["id":"run","title":"Write","owner":"claude","status":"running"]
+        let asking: [String:Any] = ["id":"ask","title":"Review","owner":"agy","status":"running",
+                                    "question_pending":true]
+        let run = try checkSnapshot(["status":"running","total":2,"completed":0,"unread":0,
+                                     "unresolved_count":1,"tasks":[running,asking]])
+        XCTAssertTrue(run.needsAttention)
+        XCTAssertEqual(run.tasks.first?.id,"ask")
+        XCTAssertEqual(run.tasks.first?.status,"running")
+        XCTAssertEqual(run.tasks.first?.displayStatus,"waiting")
+        XCTAssertEqual(run.badge,.waiting(1))
+        let countOnly = try checkSnapshot(["status":"running","completed":0,"unresolved_count":1,
+                                           "tasks":[running]])
+        XCTAssertTrue(countOnly.needsAttention)
+        let flagOnly = try checkSnapshot(["status":"running","completed":0,"tasks":[asking]])
+        XCTAssertTrue(flagOnly.needsAttention)
+        let answered = try checkSnapshot(["status":"running","completed":0,"unresolved_count":0,
+                                         "tasks":[running]])
+        XCTAssertFalse(answered.needsAttention)
+        XCTAssertNil(store.burst)
+    }
+
+    func testLegacyAndConfirmedDeliveryDoNotCreateWarnings() throws {
+        for fields in [[:],["ci_status":""],["ci_status":"passed"],["verdict":"delivered"]] {
+            let team = try checkSnapshot(fields)
+            XCTAssertTrue(team.closed)
+            XCTAssertFalse(team.needsAttention)
+        }
+        XCTAssertEqual(try checkSnapshot([:]).badge,.verified)
+        XCTAssertEqual(try checkSnapshot(["ci_status":"passed"]).badge,.ciPassed)
+        XCTAssertEqual(try checkSnapshot(["verdict":"delivered"]).badge,.collected)
+        let review = try checkSnapshot(["ci_status":"passed","verdict":"needs-attention"])
+        XCTAssertTrue(review.reviewPending && review.needsAttention)
+        XCTAssertFalse(review.closed)
+    }
+
+    func testPendingQuestionsAndNewMailSurviveTheEightCardLimit() throws {
+        for i in 2...10 {
+            try publish(String(format:"t-%014x",i),["status":"blocked","ci_status":"pending","unread":0,
+                "completed":1,"total":1,"tasks":[["id":"review","owner":"local","title":"Review","status":"done"]]])
+        }
+        let mail = "t-00000000000011", question = "t-00000000000012"
+        try publish(mail,["status":"done","completed":1,"total":1,"unread":1,
+            "updated":now.timeIntervalSince1970-90,
+            "tasks":[["id":"run","owner":"agy","title":"Result","status":"done"]]])
+        try publish(question,["status":"running","unread":0,"updated":now.timeIntervalSince1970-180,
+            "completed":0,"total":1,"unresolved_count":1,
+            "tasks":[["id":"worker","owner":"agy","title":"Progress","status":"running"]]])
+        let runs = CrossAITeamReader.load(root:root,now:now)
+        XCTAssertEqual(runs.count,8)
+        XCTAssertEqual(Set(runs.prefix(2).map(\.id)),[mail,question])
+    }
+
     func testCardLimitKeepsAttentionFirst() throws {
         for n in 1...10 {
             try publish(String(format:"t-%014x",n),["status":"ready","unread":0,

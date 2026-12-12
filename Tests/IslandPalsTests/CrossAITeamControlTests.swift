@@ -20,17 +20,21 @@ final class CrossAITeamControlTests: XCTestCase {
 
     @discardableResult
     private func fixture(_ status:String = "pending", run:String = "planned", key:String = "build",
-                         owner:String = "agy", question:String? = nil, to:String = "lead") throws -> CrossAITeam {
+                         owner:String = "agy", question:String? = nil, to:String = "lead",
+                         unread:Int? = nil, questionPending:Bool? = nil, toLead:Bool? = nil,
+                         coordinator:String = "codex") throws -> CrossAITeam {
         try FileManager.default.createDirectory(at:team,withIntermediateDirectories:true)
         var messages: [[String:String]] = []
         if let question {
             messages.append(["sender":key,"to":to,"id":"m-111122223333","kind":"question","body":question])
         }
-        let task = ["id":key,"owner":owner,"status":status,"title":"检查付款页面","detail":"简短快照","artifact":""]
+        var task: [String:Any] = ["id":key,"owner":owner,"status":status,"title":"检查付款页面","detail":"简短快照","artifact":""]
+        task["question_pending"] = questionPending
+        task["question_to_lead"] = toLead
         let data: [String:Any] = [
             "version":1,"id":id,"title":"测试团队","project":"Example","status":run,
-            "completed":0,"total":1,"tasks":[task],"calls":0,"max_calls":0,"unread":messages.count,
-            "updated":Date().timeIntervalSince1970,"coordinator":"codex","unresolved":messages
+            "completed":0,"total":1,"tasks":[task],"calls":0,"max_calls":0,"unread":unread ?? messages.count,
+            "updated":Date().timeIntervalSince1970,"coordinator":coordinator,"unresolved":messages
         ]
         try json(data,at:team.appendingPathComponent("island.json"))
         try json(data,at:team.appendingPathComponent("run.json"))
@@ -92,6 +96,52 @@ final class CrossAITeamControlTests: XCTestCase {
         let state = team.appendingPathComponent("run.json")
         try FileManager.default.removeItem(at:state)
         try FileManager.default.createSymbolicLink(at:state,withDestinationURL:team.appendingPathComponent("island.json"))
+        XCTAssertThrowsError(try client.inspect(id,task:task))
+        XCTAssertThrowsError(try args())
+    }
+
+    func testPendingQuestionRemainsActionableAfterReadingWhileWorkerRuns() throws {
+        let run = try fixture("running",run:"running",question:"Still waiting",unread:0,questionPending:true,toLead:true)
+        let task = run.tasks[0]
+        XCTAssertTrue(CrossAITeamControl.eligible(task,in:run))
+        let state = try client.inspect(id,task:task)
+        XCTAssertEqual(state.question?.id,"m-111122223333")
+        XCTAssertNil(state.replacement)
+        XCTAssertFalse(state.canDefer)
+        XCTAssertThrowsError(try args())
+    }
+
+    func testOtherMessagesCannotEnableAReplyButton() throws {
+        let busy = try fixture("running",run:"running",unread:1,questionPending:false,toLead:false)
+        XCTAssertFalse(CrossAITeamControl.eligible(busy.tasks[0],in:busy))
+        let peer = try fixture("waiting",run:"blocked",question:"Peer",to:"other",unread:1,
+                               questionPending:true,toLead:false)
+        XCTAssertTrue(peer.needsAttention)
+        XCTAssertFalse(CrossAITeamControl.eligible(peer.tasks[0],in:peer))
+        XCTAssertThrowsError(try client.inspect(id,task:peer.tasks[0]))
+        XCTAssertThrowsError(try args())
+    }
+
+    func testCoordinatorTakeoverInvalidatesAnOpenConfirmation() throws {
+        let task = try fixture().tasks[0]
+        let previous = try client.inspect(id,task:task)
+        try fixture(coordinator:"claude")
+        XCTAssertThrowsError(try client.submit(.assign(.claude),for:task,expected:previous,english:false))
+        let current = try client.inspect(id,task:task)
+        XCTAssertEqual(current.coordinator,"claude")
+        XCTAssertEqual(current.replacement,.codex)
+        XCTAssertThrowsError(try args())
+    }
+
+    func testOlderSnapshotCanStillBeCheckedAgainstCurrentHandoff() throws {
+        let task = try fixture("waiting",run:"blocked",question:"Still waiting").tasks[0]
+        let path = team.appendingPathComponent("island.json")
+        let original = try Data(contentsOf:path)
+        try fixture("waiting",run:"blocked",question:"Still waiting",questionPending:true,toLead:true)
+        try original.write(to:path,options:.atomic)
+        XCTAssertEqual(try client.inspect(id,task:task).question?.body,"Still waiting")
+        try fixture("waiting",run:"blocked",question:"Peer",to:"other",questionPending:true,toLead:false)
+        try original.write(to:path,options:.atomic)
         XCTAssertThrowsError(try client.inspect(id,task:task))
         XCTAssertThrowsError(try args())
     }

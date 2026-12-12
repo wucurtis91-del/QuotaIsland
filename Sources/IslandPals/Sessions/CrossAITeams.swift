@@ -6,14 +6,23 @@ import Foundation
 struct CrossAITeam: Decodable, Equatable, Identifiable {
     struct Assignment: Decodable, Equatable, Identifiable {
         let id, owner, status: String
+        let questionPending, questionToLead: Bool?
         var title: String
         var detail, artifact: String?
         // Derived locally. A snapshot cannot enable UI controls by itself.
         var controlAvailable = false
-        enum CodingKeys: String, CodingKey { case id, owner, status, title, detail, artifact }
+        enum CodingKeys: String, CodingKey {
+            case id, owner, status, title, detail, artifact
+            case questionPending = "question_pending"
+            case questionToLead = "question_to_lead"
+        }
         var agent: AgentKind? { AgentKind(loose:owner) }
+        // Waiting for an answer does not stop the worker's actual dispatch.
+        var displayStatus: String {
+            questionPending == true && status != "cancelled" ? "waiting" : status
+        }
         var priority: Int {
-            switch status {
+            switch displayStatus {
             case "waiting","blocked","failed": return 0
             case "running": return 1
             case "done","cancelled": return 3
@@ -25,6 +34,8 @@ struct CrossAITeam: Decodable, Equatable, Identifiable {
     let version: Int
     let id, status: String
     let verdict: String?
+    let ciStatus: String?
+    let unresolvedCount: Int?
     var title, project: String
     let completed, total, calls, maxCalls, unread: Int
     let updated: TimeInterval
@@ -34,19 +45,64 @@ struct CrossAITeam: Decodable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case version, id, title, status, verdict, project, completed, total, calls, unread, updated, tasks
         case maxCalls = "max_calls"
+        case ciStatus = "ci_status"
+        case unresolvedCount = "unresolved_count"
     }
 
     var statusCommand: String { "cross-ai team status \(id)" }
-    // A completed review can still report findings. Only the coordinator's
-    // verdict can indicate that a candidate passed a check.
+    // Delivery, a local check and remote CI are independent. Old snapshots
+    // may have no CI field, so "verified" alone only confirms a local check.
+    enum Badge: Equatable {
+        case lifecycle(String), waiting(Int), review, stale
+        case ciFailed, ciPending, ciUnknown, ciPassed, verified, approved, collected
+    }
+
     var reviewPending: Bool {
-        status == "done" && ![nil, "verified","approve","delivered"].contains(verdict)
+        if status == "ready" { return verdict == "needs-attention" }
+        return status == "done" && ![nil,"verified","approve","delivered"].contains(verdict)
     }
-    var closed: Bool { (status == "done" && !reviewPending) || status == "cancelled" }
+    var pendingQuestions: Int {
+        guard status != "cancelled" else { return 0 }
+        return max(unresolvedCount ?? 0, tasks.lazy.filter { $0.displayStatus == "waiting" }.count)
+    }
+
+    var badge: Badge {
+        if status == "cancelled" { return .lifecycle(status) }
+        switch ciStatus {
+        case "pending": return .ciPending
+        case "failed": return .ciFailed
+        case "passed", "", nil: break
+        default: return .ciUnknown
+        }
+        let questions = pendingQuestions
+        if questions > 0 { return .waiting(questions) }
+        if reviewPending { return .review }
+        if stale { return .stale }
+        guard status == "done" else { return .lifecycle(status) }
+        if ciStatus == "passed" { return .ciPassed }
+        switch verdict {
+        case "verified": return .verified
+        case "approve": return .approved
+        default: return .collected
+        }
+    }
+
     var needsAttention: Bool {
-        !closed && (reviewPending || unread > 0 || ["blocked","failed","partial","waiting"].contains(status) ||
-            tasks.contains { $0.priority == 0 })
+        guard status != "cancelled" else { return false }
+        if unread > 0 { return true }
+        switch badge {
+        case .ciPending, .ciFailed, .ciUnknown, .waiting, .review: return true
+        default:
+            return ["blocked","failed","partial","waiting"].contains(status) || tasks.contains { $0.priority == 0 }
+        }
     }
+
+    // Direct messages and open questions must outrank passive CI checks when
+    // the task panel reaches its eight-team limit.
+    var hasMail: Bool { status != "cancelled" && (unread > 0 || pendingQuestions > 0) }
+
+    // Do not let the finished-card preference or shorter expiry hide new mail.
+    var closed: Bool { (status == "done" || status == "cancelled") && !needsAttention }
 
     /// Retain assignment order within each priority group and avoid showing
     /// task text, paths or provider names hidden by the user's settings.
@@ -113,7 +169,7 @@ enum CrossAITeamReader {
               // A 40-task custom plan may also have integration, test and review steps.
               run.total == run.tasks.count, (1...128).contains(run.total),
               run.completed == run.tasks.filter({ $0.status == "done" }).count,
-              run.calls >= 0, run.maxCalls >= 0, run.unread >= 0,
+              run.calls >= 0, run.maxCalls >= 0, run.unread >= 0, (run.unresolvedCount ?? 0) >= 0,
               Set(run.tasks.map(\.id)).count == run.tasks.count,
               run.tasks.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 128 }),
               ["planned","running","blocked","waiting","failed","partial","cancelled","done","ready","paused"].contains(run.status)
@@ -156,6 +212,7 @@ enum CrossAITeamReader {
             return (url,info.contentModificationDate ?? .distantPast)
         }.sorted { $0.1 > $1.1 }
         let runs = candidates.prefix(32).compactMap { read($0.0.lastPathComponent,rootFD:rootFD,now:now) }.sorted { a,b in
+            if a.hasMail != b.hasMail { return a.hasMail }
             if a.closed != b.closed { return !a.closed }
             if a.needsAttention != b.needsAttention { return a.needsAttention }
             if a.updated != b.updated { return a.updated > b.updated }

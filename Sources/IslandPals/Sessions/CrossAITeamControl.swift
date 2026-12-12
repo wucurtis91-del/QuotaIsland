@@ -49,9 +49,14 @@ struct CrossAITeamControl {
         guard !team.stale, !["done","cancelled"].contains(team.status),
               ["claude","codex","agy"].contains(task.owner), validKey(task.id)
         else { return false }
-        if task.status == "waiting" { return true }
-        if team.status == "running" { return task.status == "running" && team.unread > 0 }
-        return ["pending","ready","blocked"].contains(task.status)
+        // An acknowledged question is still actionable, but a teammate's
+        // unread note does not entitle us to answer on their behalf.
+        if task.status == "waiting" || task.status == "running" {
+            guard task.questionToLead != false, task.questionPending != false else { return false }
+            if task.status == "waiting" { return true }
+            return team.status == "running" && (task.questionPending ?? (team.unread > 0))
+        }
+        return team.status != "running" && ["pending","ready","blocked"].contains(task.status)
     }
 
     static let installed: URL? = {
@@ -91,8 +96,15 @@ struct CrossAITeamControl {
         guard let live = try? decoder.decode(CrossAITeam.self, from:data),
               let handoff = try? decoder.decode(Handoff.self, from:data),
               live.id == run, live.version == 1, live.status == snapshot.status,
-              live.tasks.filter({ $0.id == entry.id }) == [entry],
-              Self.eligible(entry,in:live),
+              live.tasks.filter({ $0.id == entry.id }).count == 1,
+              let latest = live.tasks.first(where:{ $0.id == entry.id }),
+              latest.owner == entry.owner, latest.status == entry.status, latest.title == entry.title,
+              latest.detail == entry.detail, latest.artifact == entry.artifact,
+              // An older projection lacks question flags. Only allow new
+              // information from handoff, never a change to an existing flag.
+              entry.questionPending == nil || latest.questionPending == entry.questionPending,
+              entry.questionToLead == nil || latest.questionToLead == entry.questionToLead,
+              Self.eligible(latest,in:live),
               AgentKind.allCases.map(Self.key).contains(handoff.coordinator),
               handoff.coordinator != entry.owner else { throw Failure.changed }
         let questions = handoff.unresolved.filter { $0.sender == entry.id }

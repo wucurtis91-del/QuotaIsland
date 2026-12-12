@@ -32,19 +32,25 @@ struct TeamSummaryRow: View {
 
     private var expanded: Bool { model.expandedTeamID == team.id }
     private var tint: Color {
-        if team.status == "failed" { return Pal.alert }
+        if team.status == "failed" || team.badge == .ciFailed { return Pal.alert }
         if team.needsAttention || team.stale { return .orange }
         if team.status == "cancelled" { return Pal.ink2 }
         return Pal.allAccent
     }
     private var status: String {
-        if team.stale { return L("待核实","Check status") }
-        if team.reviewPending { return L("待复核","Review needed") }
-        guard team.status == "done" else { return teamLabel(team.status) }
-        switch team.verdict {
-        case "verified": return L("验证通过","Verified")
-        case "approve": return L("复核通过","Approved")
-        default: return L("已收齐","Collected")
+        switch team.badge {
+        case .lifecycle(let stage): return teamLabel(stage)
+        case .waiting(let count):
+            return count > 1 ? L("\(count) 待回复","\(count) awaiting reply") : teamLabel("waiting")
+        case .review: return L("待复核","Review needed")
+        case .stale: return L("待核实","Check status")
+        case .ciFailed: return L("CI 失败","CI failed")
+        case .ciPending: return L("CI 检查中","CI pending")
+        case .ciUnknown: return L("CI 待核实","CI unknown")
+        case .ciPassed: return L("CI 通过","CI passed")
+        case .verified: return L("本地验证通过","Local checks passed")
+        case .approved: return L("复核通过","Approved")
+        case .collected: return L("已收齐","Collected")
         }
     }
     private var title: String {
@@ -140,7 +146,7 @@ struct TeamAssignmentRow: View {
                 }
                 HStack(spacing:6) {
                     Text(held ? L("暂缓启动","Deferred") :
-                         (stale && task.status == "running" ? L("待核实","Check status") : teamLabel(task.status))).fixedSize()
+                         (stale && task.displayStatus == "running" ? L("待核实","Check status") : teamLabel(task.displayStatus))).fixedSize()
                         .foregroundStyle(task.priority == 0 ? Color.orange:Pal.ink2)
                     if !detail.isEmpty { Text(detail).foregroundStyle(Pal.ink2) }
                 }.font(Pal.label(11))
