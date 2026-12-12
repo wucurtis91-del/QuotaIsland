@@ -37,6 +37,28 @@ final class UsageForecastTests: XCTestCase {
         XCTAssertEqual(explanations.count,5)
     }
 
+    func testExpiredWindowExplainsWhatWasActuallyMeasured() {
+        let previous = QuotaReading(agent: .codex, windowKey: "5h", group: nil, remainingPercent: 17,
+                                    resetsAt: now, source: "cross-ai", fetchedAt: now.addingTimeInterval(-20))
+        let cache = QuotaReading(agent: .codex, windowKey: "5h", group: nil, remainingPercent: 100,
+                                 resetsAt: nil, source: "Codex app-server", fetchedAt: now.addingTimeInterval(-5))
+        for inputs in [[cache, previous], [previous, cache]] {
+            let merged = QuotaMerger.merge(inputs, now: now)
+            var history = QuotaForecastHistory()
+            var row = history.project(merged, now: now)[0]
+            XCTAssertTrue(row.isAwaitingRefresh)
+            XCTAssertFalse(row.runsOutBeforeReset)
+            XCTAssertNil(QuotaRisk(row, at: now))
+            let help = row.usageHelp
+            XCTAssertTrue(help.contains("cross-ai"))
+            XCTAssertTrue(help.contains("17%"))
+            XCTAssertTrue(help.contains(row.fetchedAt.formatted(date: .abbreviated, time: .standard)))
+            XCTAssertFalse(help.contains("100%"))
+            row.issue = .offline
+            XCTAssertNotEqual(row.usageHelp, help)
+        }
+    }
+
     func testLongestQuotaValuesHaveSpaceForAllDigits() {
         func width(_ text: String, _ font:NSFont) -> CGFloat {
             ceil((text as NSString).size(withAttributes:[.font:font]).width)

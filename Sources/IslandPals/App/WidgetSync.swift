@@ -12,6 +12,8 @@ final class WidgetSync {
     private let writer = DispatchQueue(label: "islandpals.widget-snapshot", qos: .utility)
     private weak var sessionStore: SessionStore?
     private var heartbeatTimer: Timer?
+    private var refresh = WidgetRefresh()
+    private var pending: DispatchWorkItem?
     private var lastSnapshot: WidgetQuotaSnapshot?
     private var lastDataUpdatedAt: Date = Date()
 
@@ -56,16 +58,27 @@ final class WidgetSync {
         guard started else { return }
         let now = Date()
         let snapshot = buildSnapshot(now: now)
-        if !force, let prev = lastSnapshot,
-           prev.items == snapshot.items,
-           prev.recentDaily == snapshot.recentDaily,
-           prev.dailySeries == snapshot.dailySeries,
-           prev.language == snapshot.language {
+        let kinds = force ? Set(WidgetRefresh.Kind.allCases)
+            : lastSnapshot.map { WidgetRefresh.changed($0, snapshot) } ?? Set(WidgetRefresh.Kind.allCases)
+        guard !kinds.isEmpty else { return }
+        let delay = refresh.delay(at: now, force: force)
+        if delay > 0 {
+            guard pending == nil else { return }
+            // Take a fresh snapshot at the deadline, never replay a stale session title.
+            let job = DispatchWorkItem { [weak self] in
+                self?.pending = nil
+                self?.syncNow()
+            }
+            pending = job
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: job)
             return
         }
+        pending?.cancel()
+        pending = nil
         lastSnapshot = snapshot
         writer.async {
-            if snapshot.save() { WidgetCenter.shared.reloadAllTimelines() }
+            guard snapshot.save() else { return }
+            for kind in kinds { WidgetCenter.shared.reloadTimelines(ofKind: kind.identifier) }
         }
     }
 
@@ -74,6 +87,8 @@ final class WidgetSync {
         // A duplicate app launch terminates before start(). Only the live publisher owns the exit marker.
         guard started, var snapshot = lastSnapshot else { return }
         started = false
+        pending?.cancel()
+        pending = nil
         bag.removeAll()
         heartbeatTimer?.invalidate()
         heartbeatTimer = nil
@@ -96,25 +111,18 @@ final class WidgetSync {
             let mood = hub.mood(for: agent)
             let usage = analytics.summary(for: agent)
 
-            // 合并该家所有官方窗口（优先 CodexBar 完整多窗口，否则回退 MonitorHub）
-            let windows: [WidgetQuotaSnapshot.WindowEntry]
-            if !usage.extraWindows.isEmpty {
-                windows = usage.extraWindows
-            } else {
-                let monWins = hub.quotas.filter { $0.agent == agent }.map {
-                    WidgetQuotaSnapshot.WindowEntry(title: $0.window, remainingPercent: $0.remainingPercent, resetsAt: $0.resetsAt)
-                }
-                if !monWins.isEmpty {
-                    windows = monWins
-                } else if let primary {
-                    windows = [WidgetQuotaSnapshot.WindowEntry(title: primary.window, remainingPercent: primary.remainingPercent, resetsAt: primary.resetsAt)]
-                } else {
-                    windows = []
-                }
+            // Keep the original reset date. QWindow renders expired readings as pending.
+            let monitored = hub.quotas.filter { $0.agent == agent }
+            var windows = monitored.map {
+                WidgetQuotaSnapshot.WindowEntry(title: $0.window, remainingPercent: $0.remainingPercent, resetsAt: $0.resetsAt)
+            }
+            if windows.isEmpty { windows = usage.extraWindows }
+            if windows.isEmpty, let primary {
+                windows = [.init(title: primary.window, remainingPercent: primary.remainingPercent, resetsAt: primary.resetsAt)]
             }
 
             let mainWin = primary.map { ($0.remainingPercent, $0.window, $0.resetsAt) }
-                ?? windows.first.map { ($0.remainingPercent, $0.title, $0.resetsAt) }
+                ?? (windows.first(where: { ($0.resetsAt ?? .distantFuture) > now }) ?? windows.first).map { ($0.remainingPercent, $0.title, $0.resetsAt) }
 
             let agentSessions = liveSessions.filter { $0.agent == agent }
             let topSession = agentSessions.max { a, b in

@@ -22,7 +22,7 @@ struct QuotaForecastHistory: Codable, Equatable {
         }
         return readings.map { reading in
             var quota = reading.asAgentQuota
-            quota.outlook = forecast(reading, now: now, cutoff: cutoff)
+            quota.outlook = reading.isAwaitingRefresh ? .stale : forecast(reading, now: now, cutoff: cutoff)
             return quota
         }
     }

@@ -6,7 +6,7 @@ import Foundation
 /// - 最紧的窗口剩余低于 tiredBelow：tired；低于 exhaustedBelow：exhausted。回升要多过 hysteresis 才恢复，免得来回跳。
 /// - 算心情的某个窗口刚重置：refreshed，持续 refreshedFor。只在按剩余算出来是 normal 时才显示，
 ///   别的窗口还很低时照样累。
-/// - 不按数据新旧筛：重置之前剩余只会越用越少，旧的低读数仍然是上限；过了重置时间的已由 QuotaMerger 换成 100%。
+/// - 不按数据新旧筛：重置之前剩余只会越用越少，旧的低读数仍然是上限；过了重置时间的等待新读数。
 ///   这样心情和岛上的额度小环看的是同一批窗口。
 final class MoodEngine {
     var tiredBelow: Double = 20
@@ -23,12 +23,9 @@ final class MoodEngine {
     private var refreshedUntil: [AgentKind: Date] = [:]
 
     private struct Seen {
-        var agent: AgentKind
-        var window: String
         var remaining: Double
         var resetsAt: Date?
-        /// 上次见到它时，它算不算心情。
-        var watched: Bool
+        var fetchedAt: Date
     }
     private var lastSeen: [String: Seen] = [:]
     /// 最近一次检测到的重置（给调试输出看）。
@@ -39,7 +36,12 @@ final class MoodEngine {
     func update(_ readings: [QuotaReading], now: Date) -> [AgentKind: PalMood] {
         var watchedByAgent: [AgentKind: [QuotaReading]] = [:]
         for agent in AgentKind.allCases {
-            watchedByAgent[agent] = relevant(readings.filter { $0.agent == agent }, agent: agent)
+            let group = relevant(readings.filter { $0.agent == agent }, agent: agent)
+            let current = group.filter { !$0.isAwaitingRefresh }
+            watchedByAgent[agent] = current
+            if let key = primary[agent]?.mergeKey, !current.contains(where: { $0.mergeKey == key }) {
+                levels[agent] = nil
+            }
         }
         let watched = Set(watchedByAgent.values.flatMap { $0.map(\.mergeKey) })
         detectResets(readings, watched: watched, now: now)
@@ -93,40 +95,33 @@ final class MoodEngine {
     private func detectResets(_ readings: [QuotaReading], watched: Set<String>, now: Date) {
         var seenNow: [String: Seen] = [:]
         for r in readings {
-            let isWatched = watched.contains(r.mergeKey)
-            let window = r.asAgentQuota.window
-            seenNow[r.mergeKey] = Seen(agent: r.agent, window: window, remaining: r.remainingPercent,
-                                       resetsAt: r.resetsAt, watched: isWatched)
-            guard let prev = lastSeen[r.mergeKey] else { continue }   // 第一次见到：不算重置
-            var didReset = false
-            // 1) 之前记的重置时间已经过了，而且那时剩得不多（不然重置了也看不出变化）。
-            if let prevReset = prev.resetsAt, prevReset <= now, prev.remaining < 90 {
-                didReset = true
+            let key = r.mergeKey
+            let previous = lastSeen[key]
+            // 重复读同一个过期缓存既不庆祝，也不丢掉原周期的对照值。
+            if r.isAwaitingRefresh, let previous {
+                seenNow[key] = previous
+                continue
             }
-            // 2) 数字一下子涨了很多：只有重置才会这样（额度只会越用越少）。
-            if r.remainingPercent - prev.remaining >= 25, prev.remaining < 75 {
-                didReset = true
+            seenNow[key] = Seen(remaining: r.remainingPercent, resetsAt: r.resetsAt, fetchedAt: r.fetchedAt)
+            guard let prev = previous, watched.contains(key), !r.isAwaitingRefresh,
+                  r.fetchedAt > prev.fetchedAt, (0...refreshedFor).contains(now.timeIntervalSince(r.fetchedAt))
+            else { continue }
+            let confirmed: Bool
+            if let reset = prev.resetsAt, reset <= now {
+                // 不用旧缓存、超时的网络回复或刚唤醒时几小时前的重置来庆祝。
+                confirmed = r.fetchedAt >= reset && now.timeIntervalSince(reset) < refreshedFor &&
+                    prev.remaining < 90 && (r.resetsAt != nil || r.remainingPercent > prev.remaining)
+            } else {
+                confirmed = r.remainingPercent - prev.remaining >= 25 && prev.remaining < 75
             }
-            // 不算心情的窗口（比如 Antigravity 另一组）重置了，不让吉祥物开心。
-            if didReset, isWatched {
-                forgetHysteresisIfBinding(r.agent, key: r.mergeKey)
-                markReset(r.agent, window: window, now: now)
+            if confirmed {
+                forgetHysteresisIfBinding(r.agent, key: key)
+                markReset(r.agent, window: r.asAgentQuota.window, now: now)
             }
         }
 
-        // 这次没出现的窗口（比如 Claude 的 5 小时窗口闲着时变成 null）：重置时间一过就当它重置了，然后忘掉它，
-        // 免得几小时后它再出现时拿旧数据对比，误报一次「刚重置」。重置时间没到或没有的先留着。
-        var gone: [String] = []
-        for (key, prev) in lastSeen where seenNow[key] == nil {
-            guard let prevReset = prev.resetsAt, prevReset <= now else { continue }
-            if prev.remaining < 90, prev.watched {
-                forgetHysteresisIfBinding(prev.agent, key: key)
-                markReset(prev.agent, window: prev.window, now: now)
-            }
-            gone.append(key)
-        }
-        for key in gone { lastSeen.removeValue(forKey: key) }
-        for (k, v) in seenNow { lastSeen[k] = v }
+        // 窗口消失不代表重置。下次出现时从新读数开始。
+        lastSeen = seenNow
     }
 
     /// 上一轮决定心情的窗口重置了：回差 (hysteresis) 是防同一个窗口在阈值上下来回跳的，

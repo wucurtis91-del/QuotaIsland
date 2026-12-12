@@ -17,6 +17,7 @@ struct QuotaReading: Equatable {
     /// agy 里没用过的模型组（100%、没有重置时间）。由 QuotaMerger 标记：
     /// 心情要看它（「配置的组还满着」和「这个组不存在」不一样），但不显示在岛上。
     var unused = false
+    var isAwaitingRefresh = false
 
     /// 合并用的键：同一家、同一组、同一窗口。
     var mergeKey: String {
@@ -29,7 +30,7 @@ struct QuotaReading: Equatable {
                    remainingPercent: remainingPercent,
                    resetsAt: resetsAt,
                    source: source,
-                   fetchedAt: fetchedAt)
+                   fetchedAt: fetchedAt, isAwaitingRefresh: isAwaitingRefresh)
     }
 }
 

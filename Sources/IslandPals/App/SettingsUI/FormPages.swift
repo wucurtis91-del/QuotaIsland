@@ -1090,13 +1090,13 @@ private struct WidgetMediumPreviewTile: View {
     }
 
     private func windows(for agent: AgentKind) -> [(title: String, percent: Double, resetsAt: Date?)] {
-        let extra = analytics.summary(for: agent).extraWindows
-        if !extra.isEmpty {
-            return extra.map { ($0.title, $0.remainingPercent, $0.resetsAt) }
-        }
         let mon = monitor.quotas.filter { $0.agent == agent }
         if !mon.isEmpty {
-            return mon.map { ($0.window, $0.remainingPercent, $0.resetsAt) }
+            return mon.filter { !$0.isAwaitingRefresh }.map { ($0.window, $0.remainingPercent, $0.resetsAt) }
+        }
+        let extra = analytics.summary(for: agent).extraWindows.filter { ($0.resetsAt ?? .distantFuture) > Date() }
+        if !extra.isEmpty {
+            return extra.map { ($0.title, $0.remainingPercent, $0.resetsAt) }
         }
         if let p = monitor.ringQuota(for: agent) {
             return [(p.window, p.remainingPercent, p.resetsAt)]

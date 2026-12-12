@@ -1438,21 +1438,21 @@ private struct TasksQuotaFooterView: View {
                                 .frame(width: 92, alignment: .leading)
 
                             PixelProgress(
-                                value: Double(rem) / 100.0,
-                                color: rem < 20 ? Pal.alert : col.agent.accent,
+                                value: q.isAwaitingRefresh ? 0 : Double(rem) / 100.0,
+                                color: q.isAwaitingRefresh ? Pal.ink3 : rem < 20 ? Pal.alert : col.agent.accent,
                                 cell: 4,
                                 gap: 1.5,
                                 height: 5
                             )
                             .animation(.easeInOut(duration: 0.25), value: q.remainingPercent)
 
-                            Text("\(rem)%")
+                            Text(q.isAwaitingRefresh ? "—" : "\(rem)%")
                                 .font(.system(size: 11, weight: isPrimary ? .semibold : .regular).monospacedDigit())
-                                .foregroundStyle(rem < 20 ? Pal.alert : (isPrimary ? Pal.ink : Pal.ink2))
+                                .foregroundStyle(q.isAwaitingRefresh ? Pal.ink3 : rem < 20 ? Pal.alert : (isPrimary ? Pal.ink : Pal.ink2))
                                 .lineLimit(1)
                                 .frame(width: 34, alignment: .trailing)
 
-                            Text(Self.countdownText(q.resetsAt))
+                            Text(q.isAwaitingRefresh ? L("待刷新","Pending") : Self.countdownText(q.resetsAt))
                                 .font(Pal.micro(10).monospacedDigit())
                                 .foregroundStyle(Pal.ink3)
                                 .lineLimit(1)
@@ -1460,7 +1460,7 @@ private struct TasksQuotaFooterView: View {
                                 .frame(width: 56, alignment: .trailing)
                         }
                         .frame(height: 16)
-                        .modifier(OptionalHelp(text: Self.tooltipText(q.resetsAt)))
+                        .modifier(OptionalHelp(text: q.isAwaitingRefresh ? L("待刷新","Pending") : Self.tooltipText(q.resetsAt)))
                     }
                 }
             }
@@ -1512,22 +1512,22 @@ private struct TasksQuotaFooterView: View {
                                     .frame(width: labelWidth, alignment: .leading)
 
                                 PixelProgress(
-                                    value: Double(rem) / 100.0,
-                                    color: rem < 20 ? Pal.alert : col.agent.accent,
+                                    value: q.isAwaitingRefresh ? 0 : Double(rem) / 100.0,
+                                    color: q.isAwaitingRefresh ? Pal.ink3 : rem < 20 ? Pal.alert : col.agent.accent,
                                     cell: progressCell,
                                     gap: progressGap,
                                     height: 5
                                 )
                                 .animation(.easeInOut(duration: 0.25), value: q.remainingPercent)
 
-                                Text("\(rem)%")
+                                Text(q.isAwaitingRefresh ? "—" : "\(rem)%")
                                     .font(.system(size: pctFontSize, weight: isPrimary ? .semibold : .regular).monospacedDigit())
-                                    .foregroundStyle(rem < 20 ? Pal.alert : (isPrimary ? Pal.ink : Pal.ink2))
+                                    .foregroundStyle(q.isAwaitingRefresh ? Pal.ink3 : rem < 20 ? Pal.alert : (isPrimary ? Pal.ink : Pal.ink2))
                                     .lineLimit(1)
                                     .frame(width: pctWidth, alignment: .trailing)
                             }
                             .frame(height: 14)
-                            .modifier(OptionalHelp(text: Self.tooltipText(q.resetsAt)))
+                            .modifier(OptionalHelp(text: q.isAwaitingRefresh ? L("待刷新","Pending") : Self.tooltipText(q.resetsAt)))
                         }
                     }
                 }
@@ -2146,7 +2146,8 @@ struct IslandUsageView: View {
             if !extra.isEmpty && local.isEmpty {
                 for w in extra {
                     rows.append(AgentQuota(agent: a, window: w.title, remainingPercent: w.remainingPercent,
-                                           resetsAt: w.resetsAt, source: "codexbar", fetchedAt: Date()))
+                                           resetsAt: w.resetsAt, source: "codexbar", fetchedAt: analytics.lastUpdated ?? .distantPast,
+                                           isAwaitingRefresh: (w.resetsAt ?? .distantFuture) <= Date()))
                 }
             } else {
                 rows += local

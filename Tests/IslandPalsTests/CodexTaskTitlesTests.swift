@@ -95,8 +95,35 @@ final class CodexTaskTitlesTests: XCTestCase {
         }
         let store = SessionStore()
         store.titleLookup = { _, id in id == sidebar ? "接着上次的会话" : nil }
-        store.updateWorkTurns(work.turns, completed: [])
+        store.updateWorkTurns(work.turns, completed: [], now: work.turns[executor]!.started)
         XCTAssertEqual(store.sessions.first?.title, "接着上次的会话")
+    }
+
+    func testLostCompletionNeverResurrectsOrCountsAsFinished() {
+        let store = SessionStore()
+        let thread = UUID().uuidString
+        let start = Date().addingTimeInterval(-1967)
+        var turn = CodexWorkTurns.Turn(started:start, ids:[thread], renderer:nil)
+        turn.latestSignal = start.addingTimeInterval(472)
+        let old = [thread:turn]
+        store.updateWorkTurns(old,completed:[])
+        XCTAssertTrue(store.sessions.isEmpty)
+        XCTAssertTrue(store.finished.isEmpty)
+        XCTAssertNil(store.burst)
+        store.updateWorkTurns(old,completed:[],now:start.addingTimeInterval(580))
+        XCTAssertEqual(store.sessions.count,1)
+        store.updateWorkTurns(old,completed:[])
+        XCTAssertTrue(store.sessions.isEmpty)
+        XCTAssertTrue(store.finished.isEmpty)
+        XCTAssertNil(store.burst)
+        turn.latestSignal = Date()
+        store.updateWorkTurns([thread:turn],completed:[])
+        XCTAssertEqual(store.sessions.first?.startedAt,start)
+        XCTAssertNil(store.burst)
+        store.archiveCard("codex:work-mode:" + thread)
+        store.updateWorkTurns(old,completed:[])
+        store.updateWorkTurns([thread:turn],completed:[])
+        XCTAssertTrue(store.sessions.isEmpty)
     }
 
     func testWorkCardUsesBoundSidebarTitleInsteadOfGenericLabel() {

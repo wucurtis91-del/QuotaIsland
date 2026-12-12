@@ -32,6 +32,12 @@ A macOS app that shows your Claude Code, Codex and Antigravity quota on the Dyna
 - 点成功完成卡片上的文件数，原地展开查看最终回复明确链接的本地文件，以及写入 outputs、exports、deliverables 目录的可识别文件。可在访达中显示或拖出。隐藏文件、缓存、密钥等会被过滤，不会自动上传。
 - 同一项目里不同 AI 同时工作的独立任务全部成功后，会在岛内合演。任务还在等人、失败或被中断时不合演。
 
+## 数据和刷新
+
+- Codex Work 的桌面回合超过 10 分钟没有新活动或有效心跳时，会从活跃任务中隐藏。收到后续活动时可以重新出现。缺少结束记录时不会弹出完成提醒。
+- 到达重置时间但尚无新读数时显示「待刷新」。在用量页把指针放在额度行上，可以核对来源、采样时间及已知的连接问题。旧数据不会触发回满动画。
+- 桌面小组件合并 15 秒内的自动刷新。只有会话名变化时不重画 Token 图表，只有历史柱图变化时不重画吉祥物小组件。手动设置、演示模式、心跳和退出可立即刷新。
+
 ## 两种样式
 
 - **灵动岛**（屏幕顶部开孔较小的机型自动选它）：黑色胶囊和系统灵动岛一样高、比它宽，系统灵动岛正好嵌在中间。左边是吉祥物，右边是用时。
@@ -91,7 +97,9 @@ A macOS app that shows your Claude Code, Codex and Antigravity quota on the Dyna
 
 菜单栏显示正在运行的版本和构建号。点「检查更新」可以查看 GitHub 正式发布的新版，读取发行说明并安装支持验证的更新包。
 
-需要 macOS 14 以上和 Xcode 命令行工具（Swift 6）。
+[正式版下载](https://github.com/wucurtis91-del/QuotaIsland/releases/latest)提供适用于 Apple 芯片 Mac 的 DMG 安装镜像和应用内更新 ZIP。首次安装或从旧版升级到 0.3.4 时请使用 DMG，先退出运行中的旧版，再拖入「应用程序」。请保留包名 IslandPals.app。0.3.4 起应用内更新会核对正式发布者签名、构建号、SHA-256 和 macOS 验证结果。
+
+从源码构建需要 macOS 14 以上和 Xcode 命令行工具（Swift 6）。
 
 ```bash
 scripts/build.sh --install                     # 编译、装到 /Applications/IslandPals.app 并打开

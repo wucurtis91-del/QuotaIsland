@@ -9,7 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let observation = ActivityObservation()
     let workConsent = WorkConsentWatcher()
     let codexTitles = CodexSidebarTitles(home: CodexSidebarTitles.home)
-    let codexWork = CodexWorkWatcher()
+    let codexWork = CodexWorkWatcher(activeSignals: { launch, now in
+        CodexActivityReader.activeWork(home:CodexSidebarTitles.home, launch:launch, now:now)
+    })
     var island: IslandWindowController?
     var menu: StatusMenuController?
     private var isDuplicateLaunch = false

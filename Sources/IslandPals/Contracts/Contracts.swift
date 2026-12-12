@@ -48,6 +48,11 @@ enum QuotaOutlook: Equatable {
     case projection(emptyAt: Date, pointsPerHour: Double, observedMinutes: Int)
 }
 
+/// 仅向视图发布类别，不把服务端回复或本机路径带入提示。
+enum QuotaIssue: Equatable {
+    case offline, disabled, signIn, busy, failed
+}
+
 /// 一个额度窗口（比如 Claude 的 5 小时、每周）。
 struct AgentQuota: Identifiable, Equatable {
     var agent: AgentKind
@@ -57,6 +62,9 @@ struct AgentQuota: Identifiable, Equatable {
     var source: String            // 数据从哪来，比如 cross-ai 缓存、agy usage
     var fetchedAt: Date
     var outlook: QuotaOutlook = .collecting
+    /// 等待期间 remainingPercent 是上一周期的读数，只供核对，不能当作当前余额。
+    var isAwaitingRefresh = false
+    var issue: QuotaIssue? = nil
     var id: String { agent.rawValue + ":" + window }
 }
 
@@ -73,11 +81,12 @@ final class MonitorHub: ObservableObject {
 
     /// 某家剩得最少的那个窗口。
     func tightestQuota(for agent: AgentKind) -> AgentQuota? {
-        quotas.filter { $0.agent == agent }.min { $0.remainingPercent < $1.remainingPercent }
+        quotas.filter { $0.agent == agent && !$0.isAwaitingRefresh }.min { $0.remainingPercent < $1.remainingPercent }
     }
 
     /// 收起状态右边的小环用的窗口：先用决定心情的那个，和吉祥物的表情对得上；没有再用剩得最少的。
     func ringQuota(for agent: AgentKind) -> AgentQuota? {
-        primaryQuota[agent] ?? tightestQuota(for: agent)
+        if let current = primaryQuota[agent], !current.isAwaitingRefresh { return current }
+        return tightestQuota(for: agent)
     }
 }

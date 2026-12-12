@@ -114,3 +114,50 @@ for (method,kind) in [("thread/archive","SessionArchived"),("thread/unarchive","
     precondition(notices.count == 1 && notices[0].event == kind && notices[0].session == thread)
 }
 print("Work turn checks passed")
+
+// A lost desktop notification must not turn into hours of live work on restart.
+// Lack of evidence is not completion. A later signal can still prove the task is active.
+var missingEnd = CodexWorkTurns()
+let startStamp = "2026-01-01T07:06:30.000Z"
+let endStamp = "2026-01-01T07:14:22.000Z"
+let turnID = UUID().uuidString
+let stampParser = ISO8601DateFormatter()
+let restart = stampParser.date(from: "2026-01-01T07:39:17Z")!
+func message(_ stamp: String) -> String {
+    stamp + " info " + rpc + " method=turn/addUserMessage errorCode=null"
+}
+func pulse(_ stamp: String, _ id: String, _ turn: String) -> String {
+    stamp + " info [host-app-server-manager] Reasoning summary item completed itemId=omitted summary=[] summaryPartCount=0 threadId=\(id) turnId=\(turn)"
+}
+func feed(_ text: String, to source: inout CodexWorkTurns) {
+    source.consume(text[...], since:.distantPast)
+}
+feed(message(startStamp), to:&missingEnd)
+feed(pulse(endStamp, thread, turnID), to:&missingEnd)
+precondition(missingEnd.turns[thread]?.lastSignal == restart.addingTimeInterval(-1495))
+precondition(missingEnd.turns[thread]?.isUnconfirmed(at:restart) == true)
+precondition(missingEnd.completions.isEmpty)
+var long = missingEnd
+long.observeActive([UUID().uuidString:restart], at:restart)
+precondition(long.turns[thread]?.isUnconfirmed(at:restart) == true)
+long.observeActive([thread:restart], at:restart)
+precondition(long.turns[thread]?.isUnconfirmed(at:restart) == false)
+precondition(long.turns[thread]?.started == missingEnd.turns[thread]?.started)
+let newStamp = "2026-01-01T07:39:18.000Z"
+feed(message(newStamp), to:&missingEnd)
+precondition(missingEnd.turns[thread]?.started == restart.addingTimeInterval(1))
+precondition(missingEnd.completions.isEmpty)
+let next = UUID().uuidString
+feed(pulse("2026-01-01T07:39:19.000Z", thread, next), to:&missingEnd)
+feed("2026-01-01T07:39:20.000Z info [electron-message-handler] [desktop-notifications] received turn-complete conversationId=\(thread) turnId=\(turnID)", to:&missingEnd)
+precondition(missingEnd.turns.count == 1 && missingEnd.completions.isEmpty)
+feed("2026-01-01T07:39:21.000Z info [electron-message-handler] [desktop-notifications] received turn-complete conversationId=\(thread) turnId=\(next)", to:&missingEnd)
+precondition(missingEnd.turns.isEmpty && missingEnd.completions.count == 1)
+feed(message(newStamp), to:&long)
+feed(pulse("2026-01-01T07:39:19.000Z",thread,turnID), to:&long)
+precondition(long.turns[thread]?.started == restart.addingTimeInterval(-1967))
+feed(message("2026-01-01T07:39:20.000Z"), to:&long)
+feed(pulse("2026-01-01T07:39:22.000Z",thread,next), to:&long)
+precondition(long.turns[thread]?.started == restart.addingTimeInterval(3))
+precondition(long.turns.count == 1 && long.completions.isEmpty)
+print("Work recovery, heartbeat, steering and delayed completion checks passed")

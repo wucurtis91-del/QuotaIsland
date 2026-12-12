@@ -152,10 +152,26 @@ private struct UpdateError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-private enum ReleaseInstall {
+enum ReleaseInstall {
     private static let bundleID = "com.keao.islandpals"
     // QuotaIsland's Apple signing team; identify the publisher independently of the archive.
-    private static let requirement = "identifier \"com.keao.islandpals\" and anchor apple generic and certificate leaf[subject.OU] = \"97TCK5JJ5M\""
+    private static let requirement = "identifier \"com.keao.islandpals\" and anchor apple generic and certificate leaf[subject.OU] = \"733XTA99M6\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+
+    static func validatedURL(_ asset: QuotaRelease.Asset) throws -> URL {
+        let url = asset.browser_download_url
+        guard url.scheme == "https", url.host == "github.com", url.user == nil, url.password == nil,
+              url.path.hasPrefix("/wucurtis91-del/QuotaIsland/releases/download/"), url.lastPathComponent == asset.name,
+              asset.size > 0, asset.size < 100_000_000,
+              asset.build != nil, let digest = asset.digest, digest.hasPrefix("sha256:"),
+              digest.utf8.count == 71, digest.dropFirst(7).allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else {
+            throw UpdateError(L("发布包缺少可验证的下载信息。", "The release is missing verifiable download metadata."))
+        }
+        return url
+    }
+
+    static func verifyPublisher(_ app: URL) throws {
+        try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", "=" + requirement, app.path])
+    }
 
     static func prepareAndSwap(asset: QuotaRelease.Asset, destination: URL, build: Int, replacing currentBuild: Int) async throws {
         let fm = FileManager.default
@@ -165,18 +181,12 @@ private enum ReleaseInstall {
               fm.isWritableFile(atPath: parent.path) else {
             throw UpdateError(L("请从可写的“应用程序”目录启动 QuotaIsland，或从发布页面手动更新。", "Launch QuotaIsland from a writable Applications folder or install from Releases."))
         }
-        let url = asset.browser_download_url
-        guard url.scheme == "https", url.host == "github.com", url.user == nil, url.password == nil,
-              url.path.hasPrefix("/wucurtis91-del/QuotaIsland/releases/download/"), url.lastPathComponent == asset.name,
-              asset.size > 0, asset.size < 100_000_000,
-              let digest = asset.digest, digest.hasPrefix("sha256:") else {
-            throw UpdateError(L("发布包缺少可验证的下载信息。", "The release is missing verifiable download metadata."))
-        }
+        let url = try validatedURL(asset)
         let (download, response) = try await URLSession.shared.download(from: url)
         defer { try? fm.removeItem(at: download) }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         let bytes = try Data(contentsOf: download, options: .mappedIfSafe)
-        guard bytes.count == asset.size, "sha256:" + SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == digest else {
+        guard bytes.count == asset.size, "sha256:" + SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == asset.digest else {
             throw UpdateError(L("下载包的 SHA-256 与发布记录不一致。", "The download does not match the release SHA-256."))
         }
 
@@ -193,7 +203,7 @@ private enum ReleaseInstall {
               info["CFBundleVersion"] as? String == String(build) else {
             throw UpdateError(L("更新包的应用或构建号不匹配。", "The app identity or build number does not match."))
         }
-        try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", requirement, candidate.path])
+        try verifyPublisher(candidate)
         try run("/usr/sbin/spctl", ["--assess", "--type", "execute", candidate.path])
 
         // Re-read the on-disk plist rather than the cached running Bundle: the user

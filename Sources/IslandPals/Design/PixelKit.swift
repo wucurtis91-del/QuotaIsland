@@ -845,28 +845,28 @@ struct PalQuotaColumn: View {
                     .foregroundStyle(Pal.ink2)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text(PalUsageFormat.resetLabel(quota.resetsAt))
+                Text(quota.isAwaitingRefresh ? "" : PalUsageFormat.resetLabel(quota.resetsAt))
                     .font(Pal.micro())
                     .foregroundStyle(Pal.ink3)
                     .lineLimit(1)
             }
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text("\(rem)%")
+                Text(quota.isAwaitingRefresh ? "—" : "\(rem)%")
                     .font(Pal.hero(heroSize))
                     .foregroundStyle(Pal.ink)
                     .tracking(-0.2)
-                Text(L("剩余", "left"))
+                Text(quota.isAwaitingRefresh ? L("等待刷新", "Awaiting refresh") : L("剩余", "left"))
                     .font(Pal.label())
                     .foregroundStyle(Pal.ink2)
                 Spacer(minLength: 4)
-                Text(L("已使用 \(used)%", "Used \(used)%"))
+                Text(quota.isAwaitingRefresh ? "" : L("已使用 \(used)%", "Used \(used)%"))
                     .font(Pal.micro().monospacedDigit())
                     .foregroundStyle(Pal.ink3)
                     .lineLimit(1)
             }
             PixelProgress(
-                value: Double(rem) / 100.0,
-                color: rem < 20 ? Pal.alert : accent
+                value: quota.isAwaitingRefresh ? 0 : Double(rem) / 100.0,
+                color: !quota.isAwaitingRefresh && rem < 20 ? Pal.alert : accent
             )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -903,21 +903,21 @@ struct PalCompactQuotaRow: View {
             .frame(width: labelWidth, alignment: .leading)
 
             PixelProgress(
-                value: Double(rem) / 100.0,
-                color: rem < 20 ? Pal.alert : quota.agent.accent,
+                value: quota.isAwaitingRefresh ? 0 : Double(rem) / 100.0,
+                color: !quota.isAwaitingRefresh && rem < 20 ? Pal.alert : quota.agent.accent,
                 cell: 4,
                 gap: 1.5,
                 height: 5
             )
 
-            Text("\(rem)%")
+            Text(quota.isAwaitingRefresh ? "—" : "\(rem)%")
                 .font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(rem < 20 ? Pal.alert : Pal.ink)
+                .foregroundStyle(!quota.isAwaitingRefresh && rem < 20 ? Pal.alert : Pal.ink)
                 .lineLimit(1)
                 .frame(width: Self.percentWidth, alignment: .trailing)
 
             if let reset = quota.resetsAt {
-                Text(PalUsageFormat.shortReset(reset))
+                Text(quota.isAwaitingRefresh ? L("等待刷新", "Waiting") : PalUsageFormat.shortReset(reset))
                     .font(Pal.micro().monospacedDigit())
                     .foregroundStyle(Pal.ink3)
                     .frame(width: Self.resetWidth, alignment: .trailing)

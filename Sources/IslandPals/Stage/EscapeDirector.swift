@@ -419,7 +419,7 @@ final class EscapeDirector {
     private func handleQuotaUpdate(_ quotas: [AgentQuota]) {
         let now = CACurrentMediaTime()
         var resetAgent: AgentKind?
-        for q in quotas {
+        for q in quotas where !q.isAwaitingRefresh {
             if let prev = lastQuotaSnapshot[q.id] {
                 let jumpedUp = (prev.remaining < 80.0 && q.remainingPercent >= 95.0)
                 let resetAdvanced: Bool = {

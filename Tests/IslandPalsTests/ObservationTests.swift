@@ -21,6 +21,22 @@ final class ObservationTests: XCTestCase {
         try Data(text.utf8).write(to:path, options:.atomic)
     }
 
+    func testHeartbeatMustBeRecentAndFromSameLaunch() throws {
+        let launch = UUID()
+        func read() -> [String:Date] { CodexActivityReader.activeWork(home:root, launch:launch, now:time) }
+        XCTAssertTrue(read().isEmpty)
+        try FileManager.default.createDirectory(at:root.appendingPathComponent("sqlite"),withIntermediateDirectories:true)
+        try sql("sqlite/codex.db","""
+            create table active_chat_turns(launch_id text, thread_id text, observed_at_ms integer);
+            insert into active_chat_turns values
+                ('\(launch.uuidString.lowercased())','\(sid)',1700000000000),
+                ('\(launch.uuidString)','\(UUID().uuidString)',1699999800000),
+                ('\(launch.uuidString)','\(UUID().uuidString)',1700000100000),
+                ('\(UUID().uuidString)','\(UUID().uuidString)',1700000000000);
+            """)
+        XCTAssertEqual(read(), [sid:time])
+    }
+
     func testCodexStateTransitionsIgnoreStartupAndUnreadableSnapshots() throws {
         let db = "state_5.sqlite"
         try sql(db, "create table threads(id text, archived int, name text, rollout_path text); insert into threads values('\(sid)',1,'Sample',null)")

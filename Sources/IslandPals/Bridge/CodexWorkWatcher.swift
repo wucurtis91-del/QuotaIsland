@@ -4,12 +4,14 @@ import AppKit
 /// preparation and teardown. A helper from the same desktop launch acknowledges follow-up messages.
 struct CodexWorkTurns {
     struct Turn {
-        let started: Date
+        var started: Date
         var ids: Set<String>
         let renderer: String?
         var sidebarAliases: Set<String> = []
         var possibleCompletion: Date?
         var latestSignal: Date?
+        var turnID: String?
+        var pendingMessage: Date?
 
         var lastSignal: Date { latestSignal ?? started }
         func isUnconfirmed(at now: Date) -> Bool { now.timeIntervalSince(lastSignal) >= 600 }
@@ -41,6 +43,32 @@ struct CodexWorkTurns {
         return completions
     }
 
+    /// An active entry is positive evidence only. A missing row (including on a
+    /// different desktop build) never means that the task finished.
+    mutating func observeActive(_ observed: [String:Date], at now: Date) {
+        for (key, turn) in turns {
+            let ids = turn.ids.union(turn.sidebarAliases)
+            guard let signal = ids.compactMap({ observed[String($0.split(separator:":").last ?? "")] }).max(),
+                  signal > turn.lastSignal, (-5...120).contains(now.timeIntervalSince(signal)) else { continue }
+            turns[key]?.latestSignal = signal
+        }
+    }
+
+    /// Keep only the timestamp and trailing identifiers. Never queue the content
+    /// between the log marker and those two fields, even on a startup replay.
+    static let pulseMarker = " info [host-app-server-manager] Reasoning summary item completed "
+    static func pulseMetadata(_ line: String) -> String? {
+        guard let marker = line.range(of:pulseMarker),
+              line[..<marker.lowerBound].last == "Z",
+              let tail = line.range(of:" threadId=",options:.backwards),
+              tail.lowerBound >= marker.upperBound else { return nil }
+        let ids = line[tail.lowerBound...].split(separator:" ")
+        guard ids.count == 2, ids[1].hasPrefix("turnId="),
+              UUID(uuidString:String(ids[0].dropFirst(9))) != nil,
+              UUID(uuidString:String(ids[1].dropFirst(7))) != nil else { return nil }
+        return String(line[..<marker.lowerBound]) + " info [host-app-server-manager] activity " + ids.joined(separator:" ")
+    }
+
     private let clock: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -48,6 +76,10 @@ struct CodexWorkTurns {
     }()
 
     mutating func consume(_ line: Substring, since: Date) {
+        if line.contains(Self.pulseMarker) {
+            if let pulse = Self.pulseMetadata(String(line)) { consume(pulse[...], since:since) }
+            return
+        }
         let fields = line.split(separator: " ")
         guard fields.count >= 6, fields[1] == "info",
               let date = clock.date(from: String(fields[0])), date >= since else { return }
@@ -66,6 +98,21 @@ struct CodexWorkTurns {
         let message = fields.dropFirst(2).prefix { !$0.contains("=") }.joined(separator: " ")
         let route = "[browser-session-registry] IAB_LIFECYCLE "
         switch message {
+        case "[host-app-server-manager] activity":
+            guard let thread = id("threadId"), let turnID = id("turnId"),
+                  let key = turns.first(where:{ $0.value.ids.contains(thread) })?.key,
+                  var active = turns[key], date >= active.started else { return }
+            // An addUserMessage response can also mean steering. Only reset a
+            // recent timer when the desktop actually reports a different turn.
+            if let prior = active.turnID, prior != turnID {
+                guard let start = active.pendingMessage, date >= start else { return }
+                active.started = start
+                active.possibleCompletion = nil
+            }
+            active.pendingMessage = nil
+            active.turnID = turnID
+            active.latestSignal = max(active.lastSignal,date)
+            turns[key] = active
         case "[AppServerConnection] response_routed":
             if let method = field("method"),
                let event = ["thread/archive":"SessionArchived", "thread/unarchive":"SessionRestored",
@@ -89,6 +136,15 @@ struct CodexWorkTurns {
             if turns[key] == nil {
                 turns[key] = Turn(started: date, ids: [conversation], renderer: nil,
                                   sidebarAliases: sidebarAliases[conversation] ?? [])
+            } else if turns[key]?.isUnconfirmed(at:date) == true {
+                // A fresh acknowledgement after a lost terminal event is the
+                // first evidence for the next task. Do not recycle the old timer.
+                turns[key]?.started = date
+                turns[key]?.possibleCompletion = nil
+                turns[key]?.turnID = nil
+                turns[key]?.pendingMessage = nil
+            } else if let active = turns[key], date >= active.lastSignal {
+                turns[key]?.pendingMessage = date
             }
             let latest = max(turns[key]?.lastSignal ?? date, date)
             turns[key]?.latestSignal = latest
@@ -116,6 +172,8 @@ struct CodexWorkTurns {
             turns[key]?.latestSignal = date
         case "[electron-message-handler] [desktop-notifications] received turn-complete":
             guard let ended = id("conversationId") else { return }
+            if let current = turns.values.first(where:{ $0.ids.contains(ended) }),
+               let expected = current.turnID, let reported = id("turnId"), expected != reported { return }
             let latest = max(lastEnd[ended] ?? date, date)
             lastEnd[ended] = latest
             if let key = turns.first(where: { $0.value.ids.contains(ended) })?.key,
@@ -159,7 +217,12 @@ final class CodexWorkWatcher {
     private var launchPrefix: String?
     private var logFiles: [URL] = []
     private let hooks: HookInstaller
-    init(hooks: HookInstaller = .shared) { self.hooks = hooks }
+    private let activeSignals: ((UUID,Date)->[String:Date])?
+    private var nextHeartbeatCheck = Date.distantPast
+    init(hooks: HookInstaller = .shared, activeSignals: ((UUID,Date)->[String:Date])? = nil) {
+        self.hooks = hooks
+        self.activeSignals = activeSignals
+    }
     private var enabled = false
     private var nextConfigCheck = Date.distantPast
     private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/com.openai.codex")
@@ -247,6 +310,7 @@ final class CodexWorkWatcher {
             launchPrefix = nil
             pid = current
             nextLogDiscovery = .distantPast
+            nextHeartbeatCheck = .distantPast
         }
         if enabled, let current {
             if now >= nextLogDiscovery {
@@ -265,6 +329,12 @@ final class CodexWorkWatcher {
             // Millisecond ISO timestamps sort lexically. Replay across both processes,
             // including startup recovery, before publishing a single coherent snapshot.
             for line in events.sorted() { turns.consume(line[...], since: processStart) }
+            if now >= nextHeartbeatCheck, let activeSignals, let launchPrefix,
+               let launch = UUID(uuidString:String(launchPrefix.dropFirst("codex-desktop-".count).dropLast())),
+               turns.turns.values.contains(where:{ now.timeIntervalSince($0.lastSignal) >= 480 }) {
+                nextHeartbeatCheck = now.addingTimeInterval(30)
+                turns.observeActive(activeSignals(launch,now),at:now)
+            }
         }
         let completed = turns.drainCompletions().filter { $0.date >= launched }
         let notices = turns.drainNotices().filter { $0.date >= launched }
@@ -292,7 +362,9 @@ final class CodexWorkWatcher {
             while let newline = cursor.partial.firstIndex(of: 10) {
                 if !cursor.discardLine, cursor.partial.distance(from: cursor.partial.startIndex, to: newline) <= 8192 {
                     let line = String(decoding: cursor.partial[..<newline], as: UTF8.self)
-                    if line.contains("session route") || line.contains("reassigned browser use route")
+                    if line.contains(CodexWorkTurns.pulseMarker) {
+                        if let pulse = CodexWorkTurns.pulseMetadata(line) { events.append(pulse) }
+                    } else if line.contains("session route") || line.contains("reassigned browser use route")
                         || line.contains("received turn-complete") || line.contains(" method=turn/addUserMessage ")
                         || line.contains(" method=turn/interrupt ") || line.contains(" method=thread/archive ")
                         || line.contains(" method=thread/unarchive ") || line.contains(" method=thread/delete ")

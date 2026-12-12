@@ -22,7 +22,7 @@ APP="build/IslandPals.app"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 DMG="build/QuotaIsland-${VERSION}.dmg"
 
-IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
+IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application/ && /733XTA99M6/ {print $2; exit}')"
 if [[ -z "$IDENTITY" ]]; then
   if [[ "$UNNOTARIZED" != "1" ]]; then
     echo "钥匙串里没有 Developer ID Application 证书。要先出一个没公证的包，加 --unnotarized。" >&2

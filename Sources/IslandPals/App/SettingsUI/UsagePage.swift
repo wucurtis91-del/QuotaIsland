@@ -147,23 +147,12 @@ struct UsagePageView: View {
 
     private func quotas(for agent: AgentKind) -> [AgentQuota] {
         let live = monitor.quotas.filter { $0.agent == agent }
-        let extra = analytics.summary(for: agent).extraWindows
-        if !extra.isEmpty {
-            return extra.map { w in
-                if let measured = live.first(where: {
-                    $0.window == w.title && $0.resetsAt == w.resetsAt && $0.remainingPercent == w.remainingPercent
-                }) { return measured }
-                return AgentQuota(
-                    agent: agent,
-                    window: w.title,
-                    remainingPercent: w.remainingPercent,
-                    resetsAt: w.resetsAt,
-                    source: "codexbar",
-                    fetchedAt: Date()
-                )
-            }
+        guard live.isEmpty else { return live }
+        return analytics.summary(for: agent).extraWindows.map { w in
+            AgentQuota(agent: agent, window: w.title, remainingPercent: w.remainingPercent,
+                       resetsAt: w.resetsAt, source: "CodexBar", fetchedAt: analytics.lastUpdated ?? .distantPast,
+                       isAwaitingRefresh: w.resetsAt.map { $0 <= Date() } ?? false)
         }
-        return live
     }
 
     private func computeSnapshot() -> UsagePageSnapshot {
@@ -282,12 +271,34 @@ struct UsagePageView: View {
 extension AgentQuota {
     var usageHelp: String {
         let title = agent.displayName + " · " + localizeWindow(window)
-        let reset = resetsAt.map { PalUsageFormat.resetLabel($0) } ?? ""
-        let detail = QuotaRisk(self,at:Date())?.detail ?? outlookDetail
-        return [title,reset,detail].filter { !$0.isEmpty }.joined(separator:"\n")
+        let reset = isAwaitingRefresh ? L("已到重置时间，等待新的额度读数。", "Reset time has passed. Waiting for a new reading.")
+            : resetsAt.map { PalUsageFormat.resetLabel($0) } ?? ""
+        let date = fetchedAt == .distantPast ? L("时间未知", "Time unknown")
+            : fetchedAt.formatted(date: .abbreviated, time: .standard)
+        let origin: String
+        switch source {
+        case "Claude 官方接口": origin = L(source, "Claude API")
+        case "Claude Code 缓存": origin = L(source, "Claude Code cache")
+        case "Codex 对话记录": origin = L(source, "Codex session log")
+        default: origin = String(source.prefix(72))
+        }
+        let asOf = L("来源 · \(origin)\n最后读数 · \(date)", "Source · \(origin)\nLast reading · \(date)")
+        let detail = isAwaitingRefresh ? L("重置前剩余 \(Int(remainingPercent.rounded()))%", "Before reset · \(Int(remainingPercent.rounded()))% left")
+            : QuotaRisk(self,at:Date())?.detail ?? outlookDetail
+        let status: String
+        switch issue {
+        case .offline: status = L("当前离线，联网后重试。", "Offline. Will retry when connected.")
+        case .disabled: status = L("实时查询已关闭。", "Live checks are off.")
+        case .signIn: status = L("无法验证登录，请检查客户端登录和钥匙串权限。", "Check sign-in and Keychain permissions.")
+        case .busy: status = L("正在刷新额度。", "Refreshing quota.")
+        case .failed: status = L("实时查询失败，请检查客户端或稍后重试。", "Live check failed. Check the client or retry later.")
+        case nil: status = ""
+        }
+        return [title,reset,asOf,status,detail].filter { !$0.isEmpty }.joined(separator:"\n")
     }
 
     var runsOutBeforeReset: Bool {
+        guard !isAwaitingRefresh else { return false }
         switch outlook {
         case .empty: return true
         case .projection(let emptyAt, _, _): return resetsAt.map { emptyAt < $0 } ?? false
@@ -296,6 +307,7 @@ extension AgentQuota {
     }
 
     var outlookText: String {
+        if isAwaitingRefresh { return L("等待刷新", "Waiting") }
         switch outlook {
         case .collecting: return L("预测数据不足", "Gathering history")
         case .stale: return L("等待读数更新", "Awaiting fresh data")
@@ -339,7 +351,7 @@ private struct AgentWindowRow: View {
     var body: some View {
         let pct = max(0, min(100, Int(quota.remainingPercent.rounded())))
         let short = UsageNaming.shortWindow(quota.window)
-        let resetText = PalUsageFormat.shortReset(quota.resetsAt)
+        let resetText = quota.isAwaitingRefresh ? L("等待刷新","Waiting") : PalUsageFormat.shortReset(quota.resetsAt)
         let barColor = pct < 20 ? Night.red : accent
 
         HStack(spacing: spacing) {
@@ -365,11 +377,11 @@ private struct AgentWindowRow: View {
                     .frame(width: nameWidth, alignment: .leading)
             }
 
-            NightFlexBar(value: Double(pct) / 100.0, color: barColor, cellW: 2, gap: 3, height: 8, off: Night.tickOff)
+            NightFlexBar(value: quota.isAwaitingRefresh ? 0 : Double(pct) / 100.0, color: barColor, cellW: 2, gap: 3, height: 8, off: Night.tickOff)
 
-            Text("\(pct)%")
+            Text(quota.isAwaitingRefresh ? "—" : "\(pct)%")
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .foregroundStyle(pct < 20 ? Night.red : (tight ? Night.ink : Color.white.opacity(0.72)))
+                .foregroundStyle(!quota.isAwaitingRefresh && pct < 20 ? Night.red : (tight ? Night.ink : Color.white.opacity(0.72)))
                 .lineLimit(1)
                 .frame(width: 34, alignment: .trailing)
 
@@ -381,7 +393,7 @@ private struct AgentWindowRow: View {
                     .frame(width: resetWidth, alignment: .trailing)
             }
             if showOutlook {
-                Text(quota.outlookText)
+                Text(quota.isAwaitingRefresh ? L("已到重置时间", "Reset due") : quota.outlookText)
                     .font(.system(size: 11))
                     .foregroundStyle(quota.runsOutBeforeReset ? Night.red : Night.ink3)
                     .lineLimit(1)
@@ -389,9 +401,9 @@ private struct AgentWindowRow: View {
             }
         }
         .frame(height: twoLine ? 24 : 18)
-        .help(quota.outlookDetail)
+        .help(quota.usageHelp)
         .accessibilityElement(children: .combine)
-        .accessibilityHint(quota.outlookDetail)
+        .accessibilityHint(quota.usageHelp)
     }
 }
 
@@ -408,7 +420,7 @@ private struct AgentQuotaBlock: View {
     @State private var isHovered = false
 
     private var tightest: AgentQuota? {
-        quotas.min { $0.remainingPercent < $1.remainingPercent }
+        quotas.filter { !$0.isAwaitingRefresh }.min { $0.remainingPercent < $1.remainingPercent }
     }
 
     private var tokenLine: String {
@@ -465,7 +477,7 @@ private struct AgentQuotaBlock: View {
 
                 Text(
                     tight.map { "\(UsageNaming.shortWindow($0.window)) · \(PalUsageFormat.resetLabel($0.resetsAt))" }
-                        ?? L("暂无官方额度数据", "No quota data yet")
+                        ?? (quotas.isEmpty ? L("暂无官方额度数据", "No quota data yet") : L("等待刷新", "Waiting for refresh"))
                 )
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(Night.ink3)
@@ -529,7 +541,7 @@ private struct AgentQuotaBlockFocused: View {
     @State private var isHovered = false
 
     private var tightest: AgentQuota? {
-        quotas.min { $0.remainingPercent < $1.remainingPercent }
+        quotas.filter { !$0.isAwaitingRefresh }.min { $0.remainingPercent < $1.remainingPercent }
     }
 
     private var tokenLine: String {
@@ -579,7 +591,7 @@ private struct AgentQuotaBlockFocused: View {
                         )
                         Text(
                             tight.map { "\(UsageNaming.shortWindow($0.window)) · \(PalUsageFormat.resetLabel($0.resetsAt))" }
-                                ?? L("暂无官方额度数据", "No quota data yet")
+                                ?? (quotas.isEmpty ? L("暂无官方额度数据", "No quota data yet") : L("等待刷新", "Waiting for refresh"))
                         )
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(Night.ink3)

@@ -104,6 +104,25 @@ struct Disappearance {
 }
 
 final class CodexActivityReader {
+    /// Only same-launch, recent desktop heartbeats may extend an existing Work
+    /// turn. No account IDs, prompts or timeline records are selected.
+    static func activeWork(home: URL, launch: UUID, now: Date) -> [String:Date] {
+        let db = ActivityDB(home.appendingPathComponent("sqlite/codex.db"))
+        let ms = Int64(now.timeIntervalSince1970 * 1000)
+        guard let rows = db.rows("""
+            SELECT thread_id, max(observed_at_ms) FROM active_chat_turns
+            WHERE launch_id = '\(launch.uuidString)' COLLATE NOCASE
+                AND observed_at_ms BETWEEN \(ms-120000) AND \(ms+5000)
+            GROUP BY thread_id LIMIT 256
+            """) else { return [:] }
+        var signals = [String:Date]()
+        for row in rows {
+            guard let id = row[0], UUID(uuidString:id) != nil, let stamp = row[1].flatMap(Double.init) else { continue }
+            signals[id] = Date(timeIntervalSince1970:stamp / 1000)
+        }
+        return signals
+    }
+
     private let home: URL
     private(set) var parents = [String:String]()
     private var pendingChanges = [Int64:Date]()

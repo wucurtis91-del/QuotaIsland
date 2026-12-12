@@ -122,7 +122,8 @@ final class QuotaMonitor {
         for r in QuotaMerger.visible(lastMerged) {
             let q = r.asAgentQuota
             let reset = q.resetsAt.map { " · \(f.string(from: $0)) 重置" } ?? ""
-            lines.append(String(format: "%@ %@ 剩 %.0f%%", q.agent.displayName, q.window, q.remainingPercent)
+            let value = q.isAwaitingRefresh ? "等待刷新" : String(format: "剩 %.0f%%", q.remainingPercent)
+            lines.append("\(q.agent.displayName) \(q.window) \(value)"
                          + reset + " · \(f.string(from: q.fetchedAt)) 的数据 · \(q.source)")
         }
         if hidden > 0 { lines.append("（另有 \(hidden) 个没用过的 Antigravity 窗口没显示，100%）") }
@@ -173,7 +174,10 @@ final class QuotaMonitor {
         lastRefresh = now
         lastReason = reason
         let previousHistory = forecastHistory
-        let visible = forecastHistory.project(QuotaMerger.visible(merged), now: now)
+        var visible = forecastHistory.project(QuotaMerger.visible(merged), now: now)
+        for i in visible.indices {
+            visible[i].issue = refreshIssue(for: visible[i].agent)
+        }
         if forecastHistory != previousHistory, let data = try? JSONEncoder().encode(forecastHistory) {
             UserDefaults.standard.set(data, forKey: forecastKey)
         }
@@ -186,6 +190,21 @@ final class QuotaMonitor {
         if debugEnabled {
             log.info("refresh(\(reason, privacy: .public)): \(merged.count) windows, moods \(String(describing: newMoods), privacy: .public)")
         }
+    }
+
+    private func refreshIssue(for agent: AgentKind) -> QuotaIssue? {
+        guard networkUp != false else { return .offline }
+        let reason: String?
+        switch agent {
+        case .claude: reason = claudeLive.lastProblem
+        case .codex: reason = codexServer.lastProblem
+        case .antigravity: reason = agy.lastProblem
+        }
+        guard let reason, !reason.contains("还不知道网络") else { return nil }
+        if reason.contains("正在跑") { return .busy }
+        if reason.contains("已关闭") { return .disabled }
+        if ["登录","钥匙串","401","403"].contains(where: reason.contains) { return .signIn }
+        return .failed
     }
 
     /// primary：每家决定心情的那个窗口（Antigravity 没用过的 Gemini 组也会填，显示 100%），给岛上的额度小环用。

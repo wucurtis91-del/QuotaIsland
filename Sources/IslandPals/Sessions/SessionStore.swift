@@ -712,10 +712,12 @@ final class SessionStore: ObservableObject {
 
     // MARK: - 事件入口
 
-    func updateWorkTurns(_ turns: [String: CodexWorkTurns.Turn], completed: [CodexWorkTurns.Completion]) {
+    func updateWorkTurns(_ turns: [String: CodexWorkTurns.Turn], completed: [CodexWorkTurns.Completion], now: Date = Date()) {
         let prefix = "work-mode:"
         let native = Set(sessions.filter { $0.agent == .codex && !$0.sessionId.hasPrefix(prefix) }.map(\.sessionId))
-        let visible = turns.filter { $0.value.ids.isDisjoint(with: native) }
+        // Keep silent routes in the watcher for possible resumption, never in
+        // sessions (also used by widgets, alerts, team completion and menus).
+        let visible = turns.filter { !$0.value.isUnconfirmed(at:now) && $0.value.ids.isDisjoint(with:native) }
         func show(_ id: String, _ turn: CodexWorkTurns.Turn, active: Bool) -> String {
             let sid = prefix + id
             let key = "codex:" + sid
@@ -725,20 +727,17 @@ final class SessionStore: ObservableObject {
                 .compactMap { $0.split(separator: ":").last.map(String.init) }
             let title = codexTitle(for: ids) ?? current?.title ?? "Codex Work Mode"
             let signal = turn.lastSignal
-            let unconfirmed = turn.isUnconfirmed(at: Date())
-            let note = unconfirmed ? L("状态待确认 · 最后信号 ", "Unconfirmed · Last signal ")
-                + signal.formatted(date: .omitted, time: .standard) : nil
             if current == nil {
                 _ = ensure(key, .codex, sid, ["hostBundle": "com.openai.codex"])
                 if let i = sessions.firstIndex(where: { $0.key == key }), i > 0 {
                     sessions.insert(sessions.remove(at: i), at: 0)
                 }
             }
-            if current?.workTitleIDs != ids || current?.title != title || current?.statusNote != note || current?.lastEventAt != signal || current?.startedAt != turn.started {
+            if current?.workTitleIDs != ids || current?.title != title || current?.turnID != turn.turnID || current?.lastEventAt != signal || current?.startedAt != turn.started {
                 update(key) {
                     $0.title = title
                     $0.workTitleIDs = ids
-                    $0.statusNote = note
+                    $0.turnID = turn.turnID
                     $0.startedAt = turn.started
                     $0.lastEventAt = signal
                 }
@@ -751,9 +750,6 @@ final class SessionStore: ObservableObject {
                                           subtitle: title, duration: 2.4, sourceSession: session))
                         }
                     }
-                    if unconfirmed && current?.statusNote == nil {
-                        record(session, L("等待新的桌面信号", "Awaiting desktop signal"))
-                    }
                 }
             }
             return key
@@ -765,8 +761,14 @@ final class SessionStore: ObservableObject {
             finish(key, agent: .codex, failed: false, endedAt: end.date)
         }
         for s in sessions where s.agent == .codex && s.sessionId.hasPrefix(prefix) {
-            if visible[String(s.sessionId.dropFirst(prefix.count))] == nil {
-                record(s, L("桌面追踪结束", "Desktop tracking ended"))
+            let id = String(s.sessionId.dropFirst(prefix.count))
+            if visible[id] == nil {
+                if turns[id]?.isUnconfirmed(at:now) == true {
+                    record(s, L("桌面信号中断，暂时收起", "Desktop signal lost, temporarily hidden"))
+                } else {
+                    record(s, L("桌面追踪结束", "Desktop tracking ended"))
+                }
+                team.cancel(s)
                 remove(s.key)
             }
         }
@@ -774,7 +776,14 @@ final class SessionStore: ObservableObject {
             turns[String(sid.dropFirst(prefix.count))]?.started == started
         }
         for (id, turn) in visible.sorted(by: { $0.value.started < $1.value.started }) {
-            if hiddenWorkTurns[prefix + id] != turn.started { _ = show(id, turn, active: true) }
+            if hiddenWorkTurns[prefix + id] != turn.started {
+                let key = "codex:" + prefix + id
+                if let previous = sessions.first(where: { $0.key == key }), previous.startedAt != turn.started {
+                    team.cancel(previous)
+                    remove(key)
+                }
+                _ = show(id, turn, active: true)
+            }
         }
     }
 

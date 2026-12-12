@@ -111,13 +111,10 @@ struct SettingsRootView: View {
     }
 
     private func tightestPercent(for agent: AgentKind) -> Int? {
-        let extra = analytics.summary(for: agent).extraWindows
-        let pct: Double?
-        if !extra.isEmpty {
-            pct = extra.map(\.remainingPercent).min()
-        } else {
-            pct = monitor.quotas.filter { $0.agent == agent }.map(\.remainingPercent).min()
-        }
+        let readings = monitor.quotas.filter { $0.agent == agent }
+        let pct = readings.isEmpty
+            ? analytics.summary(for: agent).extraWindows.filter { ($0.resetsAt ?? .distantFuture) > Date() }.map(\.remainingPercent).min()
+            : readings.filter { !$0.isAwaitingRefresh }.map(\.remainingPercent).min()
         return pct.map { max(0, min(100, Int($0.rounded()))) }
     }
 

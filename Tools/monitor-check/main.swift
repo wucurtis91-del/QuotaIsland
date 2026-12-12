@@ -17,7 +17,7 @@ let merged = QuotaMerger.merge(a + c + cl, now: now)
 let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"
 for r in merged {
     let q = r.asAgentQuota
-    print(String(format: "  %@ %@ 剩 %.1f%%", q.agent.displayName, q.window, q.remainingPercent),
+    print(q.isAwaitingRefresh ? "  \(q.agent.displayName) \(q.window) 等待刷新" : String(format: "  %@ %@ 剩 %.1f%%", q.agent.displayName, q.window, q.remainingPercent),
           q.resetsAt.map { "重置 " + f.string(from: $0) } ?? "无重置时间",
           "数据 " + f.string(from: q.fetchedAt), q.source)
 }
@@ -67,11 +67,34 @@ check(e.update(QuotaMerger.merge([R(.claude, "weekly", 19, reset: reset1, at: t0
 check(e.update(QuotaMerger.merge([R(.claude, "weekly", 21, reset: reset1, at: t0)], now: t0), now: t0)[.claude] == .tired, "21% 仍 tired（回滞）")
 check(e.update(QuotaMerger.merge([R(.claude, "weekly", 24, reset: reset1, at: t0)], now: t0), now: t0)[.claude] == .normal, "24% → normal")
 check(e.update(QuotaMerger.merge([R(.claude, "weekly", 4, reset: reset1, at: t0)], now: t0), now: t0)[.claude] == .exhausted, "4% → exhausted")
-// 过了重置时间，数据没更新 → 推算 100% 并 refreshed
+// 重置点只表示上一轮到期，保留旧读数供核对，等新一轮实测。
 let t1 = reset1.addingTimeInterval(5)
 let m1 = QuotaMerger.merge([R(.claude, "weekly", 4, reset: reset1, at: t0)], now: t1)
-check(m1.first?.remainingPercent == 100 && m1.first?.resetsAt == nil, "过重置时间按 100% 推算")
-check(e.update(m1, now: t1)[.claude] == .refreshed, "重置后 refreshed")
+check(m1.first?.remainingPercent == 4 && m1.first?.resetsAt == reset1, "保留到期读数和原重置点")
+check(e.update(m1, now: t1)[.claude] == nil && e.primary[.claude] == nil, "重置后等待读数，暂停该窗口心情和小环")
+for provider in AgentKind.allCases {
+    let group = provider == .antigravity ? "Gemini" : nil
+    let before = R(provider, "weekly", 1, reset: reset1, at: reset1.addingTimeInterval(-5), src: "Codex app-server", group: group)
+    let after = R(provider, "weekly", 87, reset: reset1.addingTimeInterval(604800), at: t1, src: "cross-ai", group: group)
+    let pending = QuotaMerger.merge([before], now: reset1)
+    let engine = MoodEngine()
+    var forecast = QuotaForecastHistory()
+    let row = forecast.project(pending, now: reset1)[0]
+    check(row.isAwaitingRefresh && row.outlook == .stale && row.remainingPercent == 1, "\(provider) 到期行保留上次读数且无预测")
+    let hub = MonitorHub()
+    hub.quotas = [row]
+    hub.primaryQuota = [provider: row]
+    check(hub.ringQuota(for: provider) == nil, "\(provider) 等待行不参与小环")
+    engine.update(pending, now: reset1)
+    engine.update(pending, now: t1)
+    check(engine.lastResets.isEmpty && engine.primary[provider] == nil, "\(provider) 反复轮询过期数据不庆祝")
+    for pair in [[before,after],[after,before]] {
+        let result = QuotaMerger.merge(pair, now: t1)
+        check(result.first == after, "\(provider) 跨周期实测优先于过期来源")
+        engine.update(result, now: t1)
+    }
+    check(engine.lastResets.count == 1 && engine.primary[provider]?.remainingPercent == 87, "\(provider) 实测后恢复，只庆祝一次")
+}
 // 新数据来了（98%），10 分钟内仍 refreshed，之后 normal，且不重复触发
 let reset2 = t1.addingTimeInterval(7 * 86400)
 check(e.update(QuotaMerger.merge([R(.claude, "weekly", 98, reset: reset2, at: t1.addingTimeInterval(60))], now: t1.addingTimeInterval(60)), now: t1.addingTimeInterval(60))[.claude] == .refreshed, "10 分钟内仍 refreshed")
@@ -132,10 +155,10 @@ do {
     let m2 = QuotaMerger.merge([R(.antigravity, "5h", 2, reset: reset1, at: t0, group: "New Models")], now: t0)
     check(MoodEngine().update(m2, now: t0)[.antigravity] == .exhausted, "A: 配置的组不存在时退回看全部")
 }
-// A2) 过了重置时间推算成 100% 的窗口仍然显示（不是 unused）
+// A2) 过了重置时间保留一行等待刷新
 do {
     let m = QuotaMerger.merge([R(.antigravity, "weekly", 30, reset: t0.addingTimeInterval(-10), at: t0.addingTimeInterval(-600), group: "Gemini Models")], now: t0)
-    check(m.count == 1 && !m[0].unused && m[0].remainingPercent == 100 && QuotaMerger.visible(m).count == 1, "A2: 推算的 100% 照常显示")
+    check(m.count == 1 && !m[0].unused && m[0].remainingPercent == 30 && QuotaMerger.visible(m).count == 1, "A2: 过期的 30% 保留历史实测值")
 }
 // A3) agy 的 Gemini 窗口重置后回到「没用过」：检测到重置
 do {
@@ -148,7 +171,7 @@ do {
                                           R(.antigravity, "weekly", 60, reset: x.addingTimeInterval(86400), at: t, group: "Gemini Models")], now: t), now: t)
     check(r[.antigravity] == .refreshed, "A3: Gemini 5h 重置回 unused → refreshed")
 }
-// B) Claude 5 小时窗口重置后消失（null）：当时就算重置；几小时后再出现不误报
+// B) Claude 5 小时窗口重置后消失（null）：不庆祝；几小时后再出现不误报
 do {
     let eng = MoodEngine()
     let x = t0.addingTimeInterval(600)
@@ -156,7 +179,7 @@ do {
     eng.update([R(.claude, "5h", 30, reset: x, at: t0), wk], now: t0)
     let t1 = x.addingTimeInterval(60)
     var wk1 = wk; wk1.fetchedAt = t1
-    check(eng.update([wk1], now: t1)[.claude] == .refreshed, "B: 5h 窗口过重置时间后消失 → 当时 refreshed")
+    check(eng.update([wk1], now: t1)[.claude] == .normal, "B: 5h 窗口消失不报重置")
     let t2 = t1.addingTimeInterval(6 * 3600)
     var wk2 = wk; wk2.fetchedAt = t2
     check(eng.update([wk2], now: t2)[.claude] == .normal, "B: 6 小时后 → normal")
@@ -278,7 +301,7 @@ do {
 
 // I) 第二轮复核：决定心情的窗口重置后，不带着它的回差
 do {
-    for (weekly, expectAfter, expectLater) in [(21.0, PalMood.refreshed, PalMood.normal), (22.9, .refreshed, .normal), (19.0, .tired, .tired)] {
+    for (weekly, expectAfter, expectLater) in [(21.0, PalMood.normal, PalMood.normal), (22.9, .normal, .normal), (19.0, .tired, .tired)] {
         let eng = MoodEngine()
         let x = t0.addingTimeInterval(600)
         let wk = R(.claude, "weekly", weekly, reset: t0.addingTimeInterval(5 * 86400), at: t0)
