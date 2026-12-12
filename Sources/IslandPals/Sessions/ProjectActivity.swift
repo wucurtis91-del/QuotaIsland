@@ -1,11 +1,25 @@
 import Foundation
 
+/// The same completion can appear in both the task list and the away briefing.
+/// A new turn in the same session must survive an earlier clear animation.
+struct FinishedRecordID: Hashable {
+    let key: String
+    let at: Date
+}
+
+extension FinishedCard {
+    var recordID: FinishedRecordID { .init(key: id, at: finishedAt) }
+}
+
 struct BriefItem: Identifiable, Equatable {
     enum Result: Int { case waiting,failed,done }
     var session: PalSession
     var result: Result
     var at: Date
     var id: String { session.key }
+    var completedRecordID: FinishedRecordID? {
+        result == .done ? .init(key: id, at: at) : nil
+    }
 }
 
 struct AwayTracker {
@@ -19,6 +33,11 @@ struct AwayTracker {
         if events.count > 80, let first = events.values.min(by:{ $0.at < $1.at }) { events[first.id] = nil }
     }
     mutating func clear(_ key:String) { events[key] = nil }
+    mutating func clearFinished(_ records: Set<FinishedRecordID>) {
+        for record in records where events[record.key]?.completedRecordID == record {
+            events[record.key] = nil
+        }
+    }
     mutating func update(now:Date,idle:TimeInterval,waiting:Set<String>) -> [BriefItem] {
         guard idle.isFinite, idle >= 0 else { return [] }
         let active = now.addingTimeInterval(-idle)

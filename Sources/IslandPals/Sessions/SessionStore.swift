@@ -378,20 +378,38 @@ final class SessionStore: ObservableObject {
         remove(key)
     }
 
+    var visibleBriefing: [BriefItem] {
+        guard !settings.privateDisplay else { return [] }
+        return briefing.filter { settings.isEnabled($0.session.agent) }
+    }
+
+    var clearableFinished: Set<FinishedRecordID> {
+        Set(visibleFinished.map(\.recordID)).union(visibleBriefing.compactMap(\.completedRecordID))
+    }
+
+    /// A session ending retires its regular card but is not a user dismissal of the briefing.
     func removeFinished(_ key: String) {
         finished.removeAll { $0.id == key }
     }
 
-    func clearFinished() {
-        guard !finished.isEmpty else { return }
-        finished.removeAll()
+    func clearFinished(_ selection: Set<FinishedRecordID>? = nil) {
+        let records = selection ?? clearableFinished
+        guard !records.isEmpty else { return }
+        if !finished.isEmpty { finished.removeAll { records.contains($0.recordID) } }
+        if !briefing.isEmpty {
+            briefing.removeAll { item in
+                guard let id = item.completedRecordID else { return false }
+                return records.contains(id)
+            }
+        }
+        away.clearFinished(records)
     }
 
     /// 点击「已完成」卡片跳回原会话；精确切入后移除该卡，只切到软件或失败时保留。
     func jump(toFinished card: FinishedCard) {
         performJump(card.session) { [weak self] outcome in
             if case .exact = outcome {
-                self?.removeFinished(card.id)
+                self?.clearFinished([card.recordID])
             }
         }
     }
@@ -1690,7 +1708,7 @@ final class SessionStore: ObservableObject {
         let now = Date()
         if now >= nextProjectTick {
             nextProjectTick = now.addingTimeInterval(1)
-            projectTick(now)
+            projectTick(now, idle: Etiquette.secondsSinceAnyInput())
         }
         if pendingRequest == nil && workConsentCard == nil && burst == nil && !queue.isEmpty {
             present(queue.removeFirst(),at:now)
@@ -2042,11 +2060,11 @@ extension SessionStore {
         clearJumpNotice()
     }
 
-    private func projectTick(_ now:Date) {
+    func projectTick(_ now:Date, idle:TimeInterval) {
         settings.expireFocus(at:now)
         let live = visibleSessions.filter { !$0.isDemo }
         let waiting = Set(live.filter(\.waiting).map(\.key)).union(prioritySessions)
-        let returned = away.update(now:now,idle:Etiquette.secondsSinceAnyInput(),waiting:waiting)
+        let returned = away.update(now:now,idle:idle,waiting:waiting)
             .filter { settings.isEnabled($0.session.agent) }
         if !returned.isEmpty {
             let keys = Set(returned.map(\.id))

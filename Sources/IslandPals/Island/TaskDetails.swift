@@ -36,7 +36,7 @@ enum TaskListItem: Identifiable, Equatable {
 extension IslandModel {
     private func notices(_ store:SessionStore) -> ([BriefItem],[EditCollision]) {
         guard !store.settings.privateDisplay else { return ([],[]) }
-        let away = store.briefing.filter { store.settings.isEnabled($0.session.agent) }
+        let away = store.visibleBriefing
         let conflicts = store.collisions.filter { c in c.sessions.allSatisfy { store.settings.isEnabled($0.agent) } }
         return (away,conflicts)
     }
@@ -126,10 +126,15 @@ struct TaskDetailRow: View {
                         Image(systemName:model.briefingExpanded ? "chevron.up":"chevron.down").foregroundStyle(Pal.ink2)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                Button(L("已读","Read")) {
+                let completed = entries.compactMap(\.completedRecordID)
+                let allDone = completed.count == entries.count
+                Button(allDone ? L("清除","Clear") : L("已读","Read")) {
                     model.briefingExpanded = false
-                    store.readBriefing()
+                    if allDone { store.clearFinished(Set(completed)) }
+                    else { store.readBriefing() }
                 }.buttonStyle(.plain).foregroundStyle(Pal.allAccent)
+                .help(allDone ? L("清除离开期间的完成记录","Clear completions from this briefing")
+                              : L("将整份简报标为已读","Mark the entire briefing as read"))
             case .result(let entry):
                 let s = entry.session
                 Button { jump(s) } label: {
@@ -141,6 +146,15 @@ struct TaskDetailRow: View {
                         Image(systemName:"arrow.up.right").foregroundStyle(Pal.ink3)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
+                if let record = entry.completedRecordID {
+                    PalRoundButton(size: 26) {
+                        store.clearFinished([record])
+                    } label: {
+                        PixelIcon(rows: PixelGlyph.trash, px: 1.5, color: Pal.ink2)
+                    }
+                    .accessibilityLabel(L("移除这条已完成记录","Remove finished session"))
+                    .help(L("移除这条已完成记录，保留原会话","Remove this record and keep the original session"))
+                }
             case .conflict(let c):
                 Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange).frame(width:30)
                 VStack(alignment:.leading,spacing:5) {

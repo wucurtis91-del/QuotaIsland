@@ -22,6 +22,81 @@ final class ProjectIntegrationTests:XCTestCase {
         m.merge(extra){ _,v in v }
         store.handle(m)
     }
+    private func finishWhileAway(_ ids: [String]) {
+        let now = Date()
+        store.projectTick(now, idle: 360)
+        for id in ids {
+            send("claude", "UserPromptSubmit", ["session":id])
+            send("claude", "Stop", ["session":id])
+        }
+        store.projectTick(now.addingTimeInterval(1), idle: 0)
+    }
+
+    func testClearFinishedAlsoRemovesAwayResultsWithoutRegularCards() {
+        settings.keepFinishedCards = false
+        send("codex", "UserPromptSubmit")
+        finishWhileAway(["one","two"])
+        let model = IslandModel()
+        model.briefingExpanded = true
+        XCTAssertEqual(store.briefing.count, 2)
+        XCTAssertTrue(store.visibleFinished.isEmpty)
+        XCTAssertEqual(model.taskRowCount(store), 4)
+        XCTAssertEqual(store.clearableFinished.count, 2)
+        store.clearFinished()
+        XCTAssertTrue(store.briefing.isEmpty)
+        XCTAssertEqual(model.taskList(store).map(\.id), ["codex:codex"])
+        XCTAssertEqual(model.taskRowCount(store), 1)
+    }
+
+    func testRemoveFinishedClearsBothCopiesOnlyForSelectedSession() throws {
+        finishWhileAway(["one","two"])
+        XCTAssertEqual(store.visibleFinished.count, 2)
+        XCTAssertEqual(store.briefing.count, 2)
+        XCTAssertEqual(store.clearableFinished.count, 2)
+        let record = try XCTUnwrap(store.visibleFinished.first { $0.id == "claude:one" }?.recordID)
+        store.clearFinished([record])
+        XCTAssertEqual(store.visibleFinished.map(\.id), ["claude:two"])
+        XCTAssertEqual(store.briefing.map(\.id), ["claude:two"])
+        store.clearFinished()
+        XCTAssertTrue(store.briefing.isEmpty)
+        XCTAssertTrue(store.visibleFinished.isEmpty)
+    }
+
+    func testClearFinishedPreservesWaitingAndFailedNotices() {
+        let now = Date()
+        store.projectTick(now, idle: 360)
+        send("codex", "PreToolUse", ["tool":"request_user_input_async","question":"Choose?",
+                                     "expectReply":true,"requestId":"unanswered"])
+        send("claude","UserPromptSubmit")
+        send("claude","StopFailure")
+        send("claude","UserPromptSubmit",["session":"success"])
+        send("claude","Stop",["session":"success"])
+        store.projectTick(now.addingTimeInterval(1), idle: 0)
+        XCTAssertEqual(store.briefing.map(\.result), [.waiting,.failed,.done])
+        store.clearFinished()
+        XCTAssertEqual(store.briefing.map(\.result), [.waiting,.failed])
+        XCTAssertEqual(store.pendingRequest?.id, "unanswered")
+        XCTAssertTrue(store.visibleSessions.contains { $0.key == "codex:codex" && $0.waiting })
+    }
+
+    func testClearingSnapshotKeepsLaterTurnsAndHiddenResults() {
+        finishWhileAway(["one","two"])
+        let snapshot = store.clearableFinished
+        send("claude","UserPromptSubmit",["session":"one"])
+        send("claude","Stop",["session":"one"])
+        store.clearFinished(snapshot)
+        XCTAssertEqual(store.visibleFinished.map(\.id), ["claude:one"])
+        XCTAssertTrue(store.briefing.isEmpty)
+
+        settings.keepFinishedCards = false
+        finishWhileAway(["three"])
+        settings.setFocus(.presentation)
+        XCTAssertTrue(store.visibleBriefing.isEmpty)
+        store.clearFinished()
+        settings.setFocus(.normal)
+        XCTAssertEqual(store.visibleBriefing.map(\.id), ["claude:three"])
+    }
+
     func testQuietStillRetainsCardsAndFailureWhileManualModeExpires() {
         let now = Date()
         settings.setFocus(.quiet,minutes:30,now:now)

@@ -877,7 +877,8 @@ struct PeekContainerView: View {
     @ObservedObject var settings = Settings.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var leavingKeys: Set<String> = []
-    @State private var clearingAll = false
+    @State private var clearingRecords: Set<FinishedRecordID> = []
+    private var clearingAll: Bool { !clearingRecords.isEmpty }
     @State private var clearAllTrashOpen = false
     @State private var clearAllWorkItems: [DispatchWorkItem] = []
     /// 齿轮每点一次转 90°（像素图标转 90° 后仍然对齐像素格），一次性动作。
@@ -888,8 +889,8 @@ struct PeekContainerView: View {
     }
 
     var body: some View {
-        let visibleFinished = store.visibleFinished
-        let showsClearAll = model.peekTab == .tasks && !visibleFinished.isEmpty
+        let finishedCount = model.peekTab == .tasks ? store.clearableFinished.count : 0
+        let showsClearAll = finishedCount > 0
         // 齿轮左边的「活动槽位」（任务页放全部清除，用量页放刷新）：出现时从齿轮左缘长出来，消失时收回齿轮。
         // 这一排是右对齐的，所以槽位里的按钮怎么进出，齿轮和图钉的位置都不动，不会点错。
         let slotTransition: AnyTransition = reduceMotion
@@ -908,7 +909,7 @@ struct PeekContainerView: View {
                                 .font(Pal.label(11.5))
                                 .foregroundStyle(on ? Pal.ink : Pal.ink2)
                             if t == .tasks && !settings.privateDisplay &&
-                                (!store.briefing.isEmpty || !store.collisions.isEmpty || model.visibleTeams(store).contains(where: { $0.needsAttention })) {
+                                (!store.visibleBriefing.isEmpty || !store.collisions.isEmpty || model.visibleTeams(store).contains(where: { $0.needsAttention })) {
                                 Circle().fill(Pal.allAccent).frame(width:5,height:5)
                             }
                             if t == .tasks && !store.visibleSessions.isEmpty {
@@ -931,7 +932,7 @@ struct PeekContainerView: View {
                                         px: 1.4,
                                         color: Pal.ink2
                                     )
-                                    Text("\(visibleFinished.count)")
+                                    Text("\(finishedCount)")
                                         .font(Pal.label(11).monospacedDigit())
                                         .foregroundStyle(Pal.ink2)
                                         .contentTransition(reduceMotion ? .identity : .numericText())
@@ -943,7 +944,8 @@ struct PeekContainerView: View {
                             .buttonStyle(.plain)
                             .disabled(clearingAll)
                             .modifier(PalControlGlass(shape: Capsule(), selected: false))
-                            .help(L("清除所有已完成的会话", "Clear all finished sessions"))
+                            .accessibilityLabel(L("清除全部已完成记录", "Clear all finished records"))
+                            .help(L("清除全部已完成记录，包括离开简报中的完成项", "Clear all finished records, including away completions"))
                             .transition(slotTransition)
                         }
 
@@ -983,7 +985,7 @@ struct PeekContainerView: View {
                     // 槽位进出、切标签页、已完成数量变化（胶囊变宽）都用同一条曲线，和面板自身的伸缩同步
                     .animation(morphAnim, value: showsClearAll)
                     .animation(morphAnim, value: model.peekTab)
-                    .animation(morphAnim, value: visibleFinished.count)
+                    .animation(morphAnim, value: finishedCount)
                     }
                 }
             }
@@ -1037,10 +1039,18 @@ struct PeekContainerView: View {
     /// 两段式「全部清除」：第一段错峰原地淡出右滑（高度不动），第二段一次 morphAnim 缩到位。
     private func startClearAllFinished() {
         guard !clearingAll else { return }
-        let keys = store.visibleFinished.map(\.id)
-        guard !keys.isEmpty else { return }
-
-        clearingAll = true
+        let records = store.clearableFinished
+        guard !records.isEmpty else { return }
+        // 一次完成可能对应两行。按钮按完成次数计数，动画按实际行播放。
+        let keys = model.taskList(store).compactMap { item -> String? in
+            switch item {
+            case .finished: return item.id
+            case .result(let entry) where entry.result == .done: return item.id
+            case .briefing(let items) where items.allSatisfy({ $0.result == .done }): return item.id
+            default: return nil
+            }
+        }
+        clearingRecords = records
         clearAllTrashOpen = true
         clearAllWorkItems.forEach { $0.cancel() }
         clearAllWorkItems.removeAll()
@@ -1070,9 +1080,9 @@ struct PeekContainerView: View {
         let finishItem = DispatchWorkItem {
             let anim = morphAnim
             withAnimation(anim) {
-                store.clearFinished()
+                store.clearFinished(records)
                 leavingKeys.removeAll()
-                clearingAll = false
+                clearingRecords.removeAll()
                 clearAllTrashOpen = false
                 clearAllWorkItems.removeAll()
             }
@@ -1086,9 +1096,9 @@ struct PeekContainerView: View {
         clearAllWorkItems.forEach { $0.cancel() }
         clearAllWorkItems.removeAll()
         leavingKeys.removeAll()
-        clearingAll = false
+        store.clearFinished(clearingRecords)
+        clearingRecords.removeAll()
         clearAllTrashOpen = false
-        store.clearFinished()
     }
 }
 
@@ -1121,7 +1131,7 @@ struct PeekTasksView: View {
 
     @State private var hoveredKey: String?
     @State private var openingTrashKey: String?
-    @State private var pendingRemove: (key: String, isFinished: Bool, work: DispatchWorkItem)?
+    @State private var pendingRemove: (key: String, record: FinishedRecordID?, work: DispatchWorkItem)?
 
     private var morphAnim: Animation {
         reduceMotion ? .easeOut(duration: 0.18) : IslandView.openSpring
@@ -1257,6 +1267,9 @@ struct PeekTasksView: View {
         .onChange(of: leavingKeys) { _, keys in
             if let h = hoveredKey, keys.contains(h) { hoveredKey = nil }
         }
+        .onChange(of: store.briefing.isEmpty) { _, empty in
+            if empty { model.briefingExpanded = false }
+        }
         .onChange(of:store.visibleFinished.map(\.id)) { _,ids in
             if let id = model.expandedDeliveryID, !ids.contains(id) { model.expandedDeliveryID = nil }
         }
@@ -1288,7 +1301,7 @@ struct PeekTasksView: View {
                     store.jump(to: s)
                 },
                 onRemove: {
-                    triggerSingleRemove(key: s.key, isFinished: false)
+                    triggerSingleRemove(key: s.key)
                 },
                 isSelected: model.mascotSelection.contains(s.key),
                 isOut: model.mascotsOut.contains(s.key),
@@ -1311,7 +1324,7 @@ struct PeekTasksView: View {
                     store.jump(toFinished: card)
                 },
                 onRemove: {
-                    triggerSingleRemove(key: card.id, isFinished: true)
+                    triggerSingleRemove(key: card.id, record: card.recordID)
                 },
                 onFiles: {
                     model.expandedDeliveryID = model.expandedDeliveryID == card.id ? nil : card.id
@@ -1328,7 +1341,7 @@ struct PeekTasksView: View {
     }
 
     /// 清掉单行：点击瞬间垃圾桶开盖 120ms，随后清悬停并和整行右滑淡出 + 面板缩高在同一事务里完成。
-    private func triggerSingleRemove(key: String, isFinished: Bool) {
+    private func triggerSingleRemove(key: String, record: FinishedRecordID? = nil) {
         if let prev = pendingRemove, prev.key != key {
             flushPendingSingleRemove()
         } else if pendingRemove?.key == key {
@@ -1342,14 +1355,14 @@ struct PeekTasksView: View {
             if hoveredKey == key { hoveredKey = nil }
             pendingRemove = nil
             withAnimation(anim) {
-                if isFinished {
-                    store.removeFinished(key)
+                if let record {
+                    store.clearFinished([record])
                 } else {
                     store.archiveCard(key)
                 }
             }
         }
-        pendingRemove = (key, isFinished, work)
+        pendingRemove = (key, record, work)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
@@ -1359,8 +1372,8 @@ struct PeekTasksView: View {
         pendingRemove = nil
         openingTrashKey = nil
         if hoveredKey == pending.key { hoveredKey = nil }
-        if pending.isFinished {
-            store.removeFinished(pending.key)
+        if let record = pending.record {
+            store.clearFinished([record])
         } else {
             store.archiveCard(pending.key)
         }
