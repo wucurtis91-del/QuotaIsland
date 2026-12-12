@@ -14,6 +14,29 @@ final class MomentTests:XCTestCase {
         XCTAssertTrue(Sprites.frames(.codex).first == original)
     }
 
+    @MainActor
+    func testOpeningTasksAndUsageDoesNotChangeThePin() throws {
+        _ = NSApplication.shared
+        let store = SessionStore()
+        let model = IslandModel()
+        let island = IslandWindowController(store: store, model: model)
+        try withExtendedLifetime(island) {
+            let open = try XCTUnwrap(store.onShowTab)
+
+            for tab in [PeekTab.tasks, .usage] {
+                open(tab)
+                XCTAssertEqual(model.peekTab, tab)
+                XCTAssertTrue(model.peek)
+                XCTAssertFalse(model.pinned)
+                model.peek = false
+            }
+
+            model.pinned = true
+            open(.tasks)
+            XCTAssertTrue(model.pinned)
+        }
+    }
+
     func testActivityAndForecastRoutesUseOnlyTasksAndUsage() {
         XCTAssertEqual(PeekTab.allCases,[.tasks,.usage])
         XCTAssertEqual(IslandMoment.quota.destination,.usage)

@@ -78,12 +78,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !server.start() { NSLog("IslandPals: 没能打开事件通道") }
 
         MascotPacks.preload()
-        store.onShowTab = { [weak self] tab in
-            self?.model.peekTab = tab
-            if tab == .tasks, self?.store.briefing.isEmpty == false { self?.model.briefingExpanded = true }
-            self?.model.pinned = true
-            self?.model.peek = true
-        }
         let island = IslandWindowController(store: store, model: model)
         island.show()
         self.island = island

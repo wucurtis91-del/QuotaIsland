@@ -341,6 +341,15 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         let director = EscapeDirector(host: self, store: store)
         self.escapeDirector = director
         self.dragOut = DragOutDirector(host: self)
+        store.onShowTab = { [weak self] tab in
+            guard let self else { return }
+            self.cancelHoverTimers()
+            self.model.peekTab = tab
+            if tab == .tasks, !self.store.briefing.isEmpty { self.model.briefingExpanded = true }
+            self.model.peek = true
+            // 从菜单栏点开时，给鼠标留出移到面板的时间。只有图钉按钮能固定面板。
+            self.handlePointerEvent(leaveDelay: 1.5)
+        }
         store.onTaskCelebrated = { [weak director] agent in
             director?.noteTaskCompleted(agent: agent)
         }
@@ -410,7 +419,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         if panel.allowKey != wantsKey { panel.allowKey = wantsKey }
         // 卡片 / 提问面板收起了：面板还拿着键盘的话真正交出去，后面打的字才回到原来的应用。
         if !wantsKey { giveUpKey() }
-        if model.pinned || store.displayedBurst != nil || store.pendingRequest != nil || !Settings.shared.hoverPeek {
+        if model.pinned || store.displayedBurst != nil || store.pendingRequest != nil {
             cancelHoverTimers()
         }
         updateMousePassthrough()
@@ -581,7 +590,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         return zones
     }
 
-    private func handlePointerEvent() {
+    private func handlePointerEvent(leaveDelay: TimeInterval = 0.30) {
         let now = Date()
         let local = mouseLocal()
 
@@ -605,7 +614,8 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             cancelHoverTimers()
             return
         }
-        guard Settings.shared.hoverPeek, store.displayedBurst == nil, store.pendingRequest == nil else {
+        // 关闭悬停展开时，点击打开的面板仍要能交互，并在移出后收起。
+        guard model.peek || Settings.shared.hoverPeek, store.displayedBurst == nil, store.pendingRequest == nil else {
             if model.peek { model.peek = false }
             cancelHoverTimers()
             return
@@ -635,7 +645,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
                     }
                 }
                 leaveWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + leaveDelay, execute: work)
             }
         } else if inside {
             leaveWork?.cancel()
