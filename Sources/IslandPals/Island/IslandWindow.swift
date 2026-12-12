@@ -305,6 +305,11 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
                 DispatchQueue.main.async { self?.updateMousePassthrough() }
             }.store(in: &bag)
 
+        model.$crossAITeams.combineLatest(model.$expandedTeamID).dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateMousePassthrough() }
+            }.store(in:&bag)
+
         store.$finished.dropFirst()
             .sink { [weak self] _ in
                 DispatchQueue.main.async { self?.updateMousePassthrough() }

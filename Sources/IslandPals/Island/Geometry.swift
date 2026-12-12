@@ -316,6 +316,8 @@ final class IslandModel: ObservableObject {
     @Published var pinned = false
     @Published var peekTab: PeekTab = .tasks
     @Published var expandedDeliveryID: String?
+    @Published var crossAITeams: [CrossAITeam] = []
+    @Published var expandedTeamID: String?
     @Published var briefingExpanded = false
     @Published var presented = false
     @Published var systemActivity: CGRect?

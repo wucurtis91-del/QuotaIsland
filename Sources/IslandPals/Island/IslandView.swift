@@ -907,7 +907,8 @@ struct PeekContainerView: View {
                             Text(t.label)
                                 .font(Pal.label(11.5))
                                 .foregroundStyle(on ? Pal.ink : Pal.ink2)
-                            if t == .tasks && (!store.briefing.isEmpty || !store.collisions.isEmpty) && !settings.privateDisplay {
+                            if t == .tasks && !settings.privateDisplay &&
+                                (!store.briefing.isEmpty || !store.collisions.isEmpty || model.visibleTeams(store).contains(where: { $0.needsAttention })) {
                                 Circle().fill(Pal.allAccent).frame(width:5,height:5)
                             }
                             if t == .tasks && !store.visibleSessions.isEmpty {
@@ -989,6 +990,26 @@ struct PeekContainerView: View {
 
             if model.peekTab == .tasks {
                 PeekTasksView(store: store, monitor: monitor, model: model, leavingKeys: leavingKeys)
+                    .task(id:settings.privateDisplay) {
+                        // No background watcher, extra hook or timer while the task pane is closed.
+                        guard !settings.privateDisplay else {
+                            model.crossAITeams = []
+                            model.expandedTeamID = nil
+                            return
+                        }
+                        while !Task.isCancelled {
+                            let rows = await Task.detached(priority:.utility) { CrossAITeamReader.load() }.value
+                            guard !Task.isCancelled, !settings.privateDisplay else { return }
+                            if model.crossAITeams != rows {
+                                model.crossAITeams = rows
+                                if !rows.contains(where:{ $0.id == model.expandedTeamID }) { model.expandedTeamID = nil }
+                            }
+                            try? await Task.sleep(for:.seconds(rows.isEmpty ? 5 : 2))
+                        }
+                    }
+                    .onDisappear {
+                        if !model.crossAITeams.isEmpty { model.crossAITeams = [] }
+                    }
                     .transition(.opacity.combined(with: .move(edge: .leading)))
             } else {
                 IslandUsageView(monitor: monitor, model: model)
@@ -1197,6 +1218,9 @@ struct PeekTasksView: View {
                             }
                             .scrollDisabled(!canScrollTasks)
                             .animation(morphAnim, value: orderSignature)
+                            .onChange(of:model.expandedTeamID) { _,id in
+                                if let id { DispatchQueue.main.async { proxy.scrollTo("team-" + id,anchor:.top) } }
+                            }
                             .onChange(of:model.expandedDeliveryID) { _,id in
                                 if let id { DispatchQueue.main.async { proxy.scrollTo(id,anchor:.top) } }
                             }
@@ -1305,6 +1329,10 @@ struct PeekTasksView: View {
                 },
                 filesOpen:model.expandedDeliveryID == card.id
             )
+        case .team(let team):
+            TeamSummaryRow(team:team,settings:settings,model:model)
+        case .assignment(let run,let task,let stale):
+            TeamAssignmentRow(run:run,stale:stale,task:task,settings:settings)
         case .briefing,.result,.conflict,.file:
             TaskDetailRow(item:item,store:store,model:model)
         }

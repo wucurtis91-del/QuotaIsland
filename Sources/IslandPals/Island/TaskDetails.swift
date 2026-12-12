@@ -7,6 +7,8 @@ import PalsCore
 enum TaskListItem: Identifiable, Equatable {
     case active(PalSession, Int)
     case finished(FinishedCard)
+    case team(CrossAITeam)
+    case assignment(String, CrossAITeam.Assignment, stale:Bool)
     case briefing([BriefItem])
     case result(BriefItem)
     case conflict(EditCollision)
@@ -16,6 +18,8 @@ enum TaskListItem: Identifiable, Equatable {
         switch self {
         case .active(let s, _): return s.key
         case .finished(let c): return c.id
+        case .team(let run): return "team-" + run.id
+        case .assignment(let run, let task, _): return "task-" + run + "-" + task.id
         case .briefing: return "away-summary"
         case .result(let item): return "away-" + item.id
         case .conflict(let c): return "conflict-" + c.path
@@ -37,12 +41,18 @@ extension IslandModel {
         return (away,conflicts)
     }
 
+    func visibleTeams(_ store:SessionStore) -> [CrossAITeam] {
+        guard !crossAITeams.isEmpty, !store.settings.privateDisplay else { return [] }
+        return crossAITeams.compactMap { $0.visible(using:store.settings) }
+    }
+
     func taskRowCount(_ store:SessionStore) -> Int {
         let (brief, conflicts) = notices(store)
         let finished = store.visibleFinished
         let files = finished.first { $0.id == expandedDeliveryID && !$0.failed }?.session.outputs.count ?? 0
         let summary = brief.isEmpty ? 0 : 1 + (briefingExpanded ? brief.count : 0)
-        return store.visibleSessions.count + finished.count + files + summary + conflicts.count
+        let teams = visibleTeams(store).reduce(0) { $0 + 1 + ($1.id == expandedTeamID ? $1.tasks.count : 0) }
+        return store.visibleSessions.count + finished.count + files + summary + conflicts.count + teams
     }
 
     func taskList(_ store:SessionStore) -> [TaskListItem] {
@@ -53,6 +63,14 @@ extension IslandModel {
             if briefingExpanded { items.append(contentsOf:brief.map { .result($0) }) }
         }
         items.append(contentsOf:conflicts.map { .conflict($0) })
+        let teams = visibleTeams(store)
+        func appendTeam(_ team: CrossAITeam) {
+            items.append(.team(team))
+            if team.id == expandedTeamID {
+                items += team.tasks.map { .assignment(team.id,$0,stale:team.stale) }
+            }
+        }
+        for team in teams where !team.closed { appendTeam(team) }
         let sessions = store.visibleSessions
         let positions = Dictionary(uniqueKeysWithValues:sessions.enumerated().map { ($0.element.key,$0.offset) })
         let priorities = store.prioritySessions
@@ -68,6 +86,7 @@ extension IslandModel {
                 }
             }
         }
+        for team in teams where team.closed { appendTeam(team) }
         for card in store.visibleFinished {
             items.append(.finished(card))
             if card.id == expandedDeliveryID && !card.failed {
@@ -158,7 +177,7 @@ struct TaskDetailRow: View {
                     guard !store.settings.privateDisplay, ProjectSignals.isDeliverable(path) else { return NSItemProvider() }
                     return NSItemProvider(object:URL(fileURLWithPath:path) as NSURL)
                 }
-            case .active,.finished: EmptyView()
+            case .active,.finished,.team,.assignment: EmptyView()
             }
         }.font(Pal.label()).foregroundStyle(Pal.ink).padding(.horizontal,12).frame(height:60)
     }
