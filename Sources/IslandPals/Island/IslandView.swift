@@ -1241,17 +1241,6 @@ struct PeekTasksView: View {
                             .onDisappear { model.taskCardRect = .null }
                     }
                 }
-                .overlay(alignment: .bottom) {
-                    if canScrollTasks {
-                        LinearGradient(
-                            colors: [Color.black.opacity(0), Color.black.opacity(0.45)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 14)
-                        .allowsHitTesting(false)
-                    }
-                }
                 .clipShape(RoundedRectangle(cornerRadius: Pal.cardRadius, style: .continuous))
                 .palCard(padding: 0)
                 .animation(morphAnim, value: cardH)
@@ -2226,17 +2215,6 @@ struct IslandUsageView: View {
         }
         .scrollDisabled(!canScroll)
         .frame(maxHeight: maxContentH)
-        .overlay(alignment: .bottom) {
-            if canScroll {
-                LinearGradient(
-                    colors: [Color.black.opacity(0), Color.black.opacity(0.45)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 14)
-                .allowsHitTesting(false)
-            }
-        }
         .overlayHoverDetailPlate()
         .onPreferenceChange(UsageContentHeightKey.self) { h in
             guard h > 100 else { return }
