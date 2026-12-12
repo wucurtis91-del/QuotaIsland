@@ -279,7 +279,14 @@ struct UsagePageView: View {
 
 // MARK: - 窗口进度行
 
-private extension AgentQuota {
+extension AgentQuota {
+    var usageHelp: String {
+        let title = agent.displayName + " · " + localizeWindow(window)
+        let reset = resetsAt.map { PalUsageFormat.resetLabel($0) } ?? ""
+        let detail = QuotaRisk(self,at:Date())?.detail ?? outlookDetail
+        return [title,reset,detail].filter { !$0.isEmpty }.joined(separator:"\n")
+    }
+
     var runsOutBeforeReset: Bool {
         switch outlook {
         case .empty: return true
@@ -302,6 +309,8 @@ private extension AgentQuota {
 
     var outlookDetail: String {
         switch outlook {
+        case .flat:
+            return L("近期额度没有下降，暂时无法估算耗尽时间。", "No recent drop in balance. A run-out time cannot be estimated yet.")
         case .collecting:
             return L("预测需要至少三次读数、两次下降，覆盖 30 分钟。", "Needs three readings and two drops over at least 30 minutes.")
         case .projection(let emptyAt, let rate, let minutes):

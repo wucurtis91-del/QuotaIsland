@@ -870,6 +870,7 @@ struct PalQuotaColumn: View {
             )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .help(quota.usageHelp)
     }
 }
 
@@ -877,7 +878,12 @@ struct PalQuotaColumn: View {
 struct PalCompactQuotaRow: View {
     var quota: AgentQuota
     var showAgentSprite: Bool = true
-    var labelWidth: CGFloat = 128
+    // Reserve the name, percentage and reset columns before sizing the pixel
+    // bar. A weekly Gemini window must remain distinct from its 5h counterpart.
+    static let providerWidth: CGFloat = 178
+    static let percentWidth: CGFloat = 40
+    static let resetWidth: CGFloat = 72
+    var labelWidth: CGFloat = PalCompactQuotaRow.providerWidth
 
     var body: some View {
         let rem = max(0, min(100, Int(quota.remainingPercent.rounded())))
@@ -890,6 +896,7 @@ struct PalCompactQuotaRow: View {
                      ? "\(quota.agent.displayName) \(localizeWindow(quota.window))"
                      : localizeWindow(quota.window))
                     .font(Pal.label())
+                    .minimumScaleFactor(0.85)
                     .foregroundStyle(Pal.ink2)
                     .lineLimit(1)
             }
@@ -906,17 +913,20 @@ struct PalCompactQuotaRow: View {
             Text("\(rem)%")
                 .font(.system(size: 11, weight: .medium).monospacedDigit())
                 .foregroundStyle(rem < 20 ? Pal.alert : Pal.ink)
-                .frame(width: 32, alignment: .trailing)
+                .lineLimit(1)
+                .frame(width: Self.percentWidth, alignment: .trailing)
 
             if let reset = quota.resetsAt {
                 Text(PalUsageFormat.shortReset(reset))
                     .font(Pal.micro().monospacedDigit())
                     .foregroundStyle(Pal.ink3)
-                    .frame(width: 54, alignment: .trailing)
+                    .frame(width: Self.resetWidth, alignment: .trailing)
                     .lineLimit(1)
             }
         }
         .frame(height: 20)
+        .contentShape(Rectangle())
+        .help(quota.usageHelp)
     }
 }
 

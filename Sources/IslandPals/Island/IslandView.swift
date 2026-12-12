@@ -2241,7 +2241,7 @@ struct IslandUsageView: View {
 
     private func quotaRow(_ quota:AgentQuota,sprite:Bool) -> some View {
         VStack(alignment:.leading,spacing:2) {
-            PalCompactQuotaRow(quota:quota,showAgentSprite:sprite,labelWidth:sprite ? 132 : 112)
+            PalCompactQuotaRow(quota:quota,showAgentSprite:sprite,labelWidth:sprite ? PalCompactQuotaRow.providerWidth : 124)
             forecast(quota,narrow:false)
         }
     }
