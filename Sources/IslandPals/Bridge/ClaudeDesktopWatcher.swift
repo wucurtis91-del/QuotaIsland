@@ -21,6 +21,15 @@ final class ClaudeDesktopWatcher {
     private let lock = NSLock()
     private var titles: [String:String] = [:]
     private var localIds: [String:String] = [:]
+    private var tails = [String:LocalLines]()
+    private var since: Date?
+    private var nextConfig = Date.distantPast
+    private var projects: URL?
+    private let clock: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
+        return f
+    }()
     var onEvent: ((LocalNotice) -> Void)?
 
     init(root: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -41,7 +50,15 @@ final class ClaudeDesktopWatcher {
         let t = DispatchSource.makeTimerSource(queue:queue)
         t.schedule(deadline:.now(),repeating:2,leeway:.milliseconds(400))
         t.setEventHandler { [weak self] in
-            guard let changes = self?.scan(), !changes.isEmpty else { return }
+            guard let self else { return }
+            let now = Date()
+            if now >= self.nextConfig {
+                self.nextConfig = now.addingTimeInterval(10)
+                self.projects = HookInstaller.shared.status(.claude).pointsAtThisApp
+                    ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects") : nil
+            }
+            let changes = self.scan(now:now,projects:self.projects)
+            guard !changes.isEmpty else { return }
             DispatchQueue.main.async { [weak self] in changes.forEach { self?.onEvent?($0) } }
         }
         timer = t
@@ -49,8 +66,10 @@ final class ClaudeDesktopWatcher {
     }
     deinit { timer?.cancel() }
 
-    func scan() -> [LocalNotice] {
+    func scan(now:Date = Date(), projects:URL? = nil) -> [LocalNotice] {
         let fm = FileManager.default
+        if projects == nil { since = nil; tails.removeAll() }
+        if projects != nil && since == nil { since = now }
         var out = [LocalNotice]()
         guard let accounts = try? fm.contentsOfDirectory(atPath:root.path) else { return [] }
         for acct in accounts {
@@ -81,6 +100,25 @@ final class ClaudeDesktopWatcher {
                         }
                     }
                     known[path] = entry
+                    // A changed desktop record can confirm a missed PreCompact hook.
+                    // Only inspect the matching transcript tail, never scan a project tree.
+                    if let projects, let since, now > since, !entry.deleted, !entry.archived,
+                       let cli, UUID(uuidString:cli) != nil, let cwd = obj["cwd"] as? String, cwd.hasPrefix("/") {
+                        let folder = cwd.replacingOccurrences(of:"[^a-zA-Z0-9]",with:"-",options:.regularExpression)
+                        let log = projects.appendingPathComponent(folder).appendingPathComponent(cli+".jsonl")
+                        var tail = tails[cli] ?? LocalLines()
+                        tail.read(log,baseline:false) { raw in
+                            guard raw.range(of:Data("\"compact_boundary\"".utf8)) != nil,
+                                  let row = try? JSONSerialization.jsonObject(with:raw) as? [String:Any],
+                                  row["type"] as? String == "system", row["subtype"] as? String == "compact_boundary",
+                                  row["isSidechain"] as? Bool != true, row["sessionId"] as? String == cli,
+                                  let uid = row["uuid"] as? String, UUID(uuidString:uid) != nil,
+                                  let stamp = row["timestamp"] as? String, let date = self.clock.date(from:stamp),
+                                  date >= since, (-5...90).contains(now.timeIntervalSince(date)) else { return }
+                            out.append(LocalNotice(event:"PreCompact",session:cli,date:date,item:uid))
+                        }
+                        tails[cli] = tail
+                    }
                     lock.lock()
                     if let previous = old?.cli, previous != cli || entry.deleted { localIds[previous] = nil; titles[previous] = nil }
                     if let cli, !entry.deleted {
@@ -92,6 +130,7 @@ final class ClaudeDesktopWatcher {
                 for path in missing[dir.path,default:Disappearance()].observe(found) {
                     guard let old = known.removeValue(forKey:path) else { continue }
                     if let cli = old.cli {
+                        tails[cli] = nil
                         lock.lock()
                         if localIds[cli] == old.local { localIds[cli] = nil; titles[cli] = nil }
                         lock.unlock()

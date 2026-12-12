@@ -19,6 +19,7 @@ struct LocalNotice {
         data["turnID"] = turn
         data["tool"] = tool
         data["toolID"] = item
+        if event == "PreCompact", item != nil { data["compactCompleted"] = true }
         if !files.isEmpty { data["verifiedWrites"] = files }
         return data
     }
@@ -324,6 +325,7 @@ final class AntigravityActivityReader {
     private(set) var parents = [String:String]()
     private var dbFlags = [String:Bool]()
     private var physical = Set<String>()
+    private var archivedMoves = Set<String>()
     private var folders = Set<String>()
     private var brainStamp: LocalStamp?
     private var tails = [String:LocalLines]()
@@ -343,6 +345,7 @@ final class AntigravityActivityReader {
         var out = [LocalNotice]()
         let files = home.appendingPathComponent("conversations")
         let existing = try? FileManager.default.contentsOfDirectory(atPath:files.path)
+        let previousFiles = physical
         if let existing {
             physical = Set(existing.compactMap { name -> String? in
                 let url = files.appendingPathComponent(name)
@@ -364,6 +367,8 @@ final class AntigravityActivityReader {
                SELECT conversation_id, min(CAST(archived AS INTEGER)), max(CAST(archived AS INTEGER))
                FROM conversations_fts GROUP BY conversation_id
                """) {
+                let present = Set(rows.compactMap { $0[0] })
+                dbFlags = dbFlags.filter { present.contains($0.key) }
                 for row in rows {
                     guard let id = row[0], UUID(uuidString:id) != nil, row[1] == row[2], let value = row[1],
                           ["0","1"].contains(value) else { continue }
@@ -398,11 +403,16 @@ final class AntigravityActivityReader {
         }
         for id in physical where archived[id] == nil { archived[id] = false }
         if existing != nil {
-            for id in missing.observe(physical) {
-                // A missing sidecar alone is not a deletion. Archive can move the conversation.
-                if changes[id] != true {
-                    out.append(LocalNotice(event:"SessionDeleted",session:id))
-                }
+            // An archive can move the physical file. Keep it tracked until the
+            // archive marker itself vanishes, including across the second scan.
+            archivedMoves.formUnion(previousFiles.subtracting(physical))
+            archivedMoves.formUnion(missing.pending)
+            archivedMoves = archivedMoves.filter { id in
+                !physical.contains(id) && archived[id] == true && (dbFlags[id] == true ||
+                    FileManager.default.fileExists(atPath:annotations.appendingPathComponent(id+".pbtxt").path))
+            }
+            for id in missing.observe(physical.union(archivedMoves)) {
+                out.append(LocalNotice(event:"SessionDeleted",session:id))
                 archived[id] = nil; dbFlags[id] = nil; annotationStamps[id] = nil
                 tails[id] = nil; checkpoints[id] = nil
             }

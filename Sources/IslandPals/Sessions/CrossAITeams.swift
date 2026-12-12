@@ -8,6 +8,9 @@ struct CrossAITeam: Decodable, Equatable, Identifiable {
         let id, owner, status: String
         var title: String
         var detail, artifact: String?
+        // Derived locally. A snapshot cannot enable UI controls by itself.
+        var controlAvailable = false
+        enum CodingKeys: String, CodingKey { case id, owner, status, title, detail, artifact }
         var agent: AgentKind? { AgentKind(loose:owner) }
         var priority: Int {
             switch status {
@@ -62,8 +65,10 @@ struct CrossAITeam: Decodable, Equatable, Identifiable {
             copy.title = ""
             copy.project = ""
         }
-        if !settings.showSnippets {
-            for i in copy.tasks.indices {
+        for i in copy.tasks.indices {
+            copy.tasks[i].controlAvailable = settings.showSnippets && !stale &&
+                CrossAITeamControl.eligible(copy.tasks[i], in:self)
+            if !settings.showSnippets {
                 copy.tasks[i].title = ""
                 copy.tasks[i].detail = nil
                 copy.tasks[i].artifact = nil
@@ -83,7 +88,7 @@ enum CrossAITeamReader {
     }
 
     /// Only this restricted identifier can appear in a copied command.
-    private static func validID(_ id: String) -> Bool {
+    static func validID(_ id: String) -> Bool {
         id.utf8.count == 16 && id.hasPrefix("t-") &&
             id.utf8.dropFirst(2).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
@@ -119,6 +124,23 @@ enum CrossAITeamReader {
         run.stale = run.status == "running" && age > 3600
         run.tasks.sort { $0.priority < $1.priority }
         return run
+    }
+
+    /// Only consulted after an explicit click. An exported snapshot without
+    /// its local run remains view-only. Do not follow redirected state files.
+    static func actionable(_ id: String, root: URL = root) -> CrossAITeam? {
+        guard validID(id) else { return nil }
+        let fd = open(root.path,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        let dir = openat(fd,id,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dir >= 0 else { return nil }
+        defer { close(dir) }
+        var info = stat()
+        guard fstatat(dir,"run.json",&info,AT_SYMLINK_NOFOLLOW) == 0,
+              info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, info.st_size <= 16*1024*1024
+        else { return nil }
+        return read(id,rootFD:fd,now:Date())
     }
 
     static func load(root: URL = root, now: Date = Date()) -> [CrossAITeam] {

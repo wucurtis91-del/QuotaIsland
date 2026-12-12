@@ -30,6 +30,9 @@ final class QuotaMonitor {
     private let moods = MoodEngine()
     private let forecastKey = "monitor.forecastHistory.v1"
     private var forecastHistory = QuotaForecastHistory()
+    private var trends = QuotaTrendHistory()
+    private var lastTrendSave = Date.distantPast
+    private var pendingTrendWrite = false
 
     private var started = false
     private var timer: DispatchSourceTimer?
@@ -61,6 +64,7 @@ final class QuotaMonitor {
         guard first else { return }
         queue.async { [self] in
             loadSettings()
+            trends = QuotaTrendHistory.load()
             if let data = UserDefaults.standard.data(forKey: forecastKey),
                let saved = try? JSONDecoder().decode(QuotaForecastHistory.self, from: data) {
                 forecastHistory = saved
@@ -177,6 +181,26 @@ final class QuotaMonitor {
         var visible = forecastHistory.project(QuotaMerger.visible(merged), now: now)
         for i in visible.indices {
             visible[i].issue = refreshIssue(for: visible[i].agent)
+        }
+        if reason == "start" {
+            let points = previousHistory.seedTrends(for: QuotaMerger.visible(merged), now: now)
+            pendingTrendWrite = trends.ingest(points, now: now, maxAge: 7200)
+        }
+        let changed = trends.ingest(visible, now: now)
+        pendingTrendWrite = changed || pendingTrendWrite
+        if changed || reason == "start" {
+            let current = trends
+            DispatchQueue.main.async { QuotaTrendModel.shared.history = current }
+        }
+        if pendingTrendWrite, now.timeIntervalSince(lastTrendSave) >= 120 {
+            lastTrendSave = now
+            do {
+                try trends.save()
+                pendingTrendWrite = false
+                DispatchQueue.main.async { QuotaTrendModel.shared.saveFailed = false }
+            } catch {
+                DispatchQueue.main.async { QuotaTrendModel.shared.saveFailed = true }
+            }
         }
         if forecastHistory != previousHistory, let data = try? JSONEncoder().encode(forecastHistory) {
             UserDefaults.standard.set(data, forKey: forecastKey)

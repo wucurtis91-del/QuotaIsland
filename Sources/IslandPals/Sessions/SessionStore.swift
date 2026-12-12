@@ -9,6 +9,7 @@ final class SessionStore: ObservableObject {
     /// 做完的会话保留在任务页底部的「已完成」卡片，不影响 sessions 的语义。
     @Published private(set) var finished: [FinishedCard] = []
     @Published private(set) var recentEvents: [SessionEvent] = []
+    var onReport: ((PalSession,Bool,Date,Bool) -> Void)?
     private let observingSince = Date()
     private var hiddenWorkTurns: [String: Date] = [:]
 
@@ -815,7 +816,9 @@ final class SessionStore: ObservableObject {
                                 matches: matches, demo: rawID.hasPrefix("demo-"))
             return
         }
-        if observed, let turn, let existing = session?.turnID, existing != turn { return }
+        // Manual compaction has its own turn ID after the previous chat ended.
+        if observed, let turn, let existing = session?.turnID, existing != turn,
+           current != nil || event != "PreCompact" { return }
         if observed, let timestamp = e["ts"] as? Double, let current,
            timestamp + 0.5 < current.startedAt.timeIntervalSince1970 { return }
         if event == "UserPromptSubmit" || event == "PreInvocation" {
@@ -1062,6 +1065,12 @@ final class SessionStore: ObservableObject {
                 $0.lastEventAt = Date()
             }
         case "PreCompact":
+            let compacted = e["compactCompleted"] as? Bool == true
+            if compacted, let prior = recentSignals[key + ":compact"], prior.tool == nil,
+               prior.turn == nil || prior.turn == turn, Date().timeIntervalSince(prior.at) < 120 {
+                recentSignals[key + ":compact"] = (Date(), true, turn, e["toolID"] as? String)
+                return
+            }
             guard !duplicateSignal(key + ":compact", event: e, interval: 120, collapseSameSource: true) else { return }
             if burst?.moment == .context && burst?.sourceSession?.key == key { burst = nil }
             queue.removeAll { $0.moment == .context && $0.sourceSession?.key == key }
@@ -1072,8 +1081,10 @@ final class SessionStore: ObservableObject {
                 if !$0.waiting { $0.activity = .squish; $0.activityAt = Date() }
                 $0.lastEventAt = Date()
             }
-            record(sess, L("正在压缩上下文", "Compacting context"))
-            enqueue(Burst(kind: .compacting, agent: agent, title: L("\(agent.displayName) 在整理记忆", "\(agent.displayName) compacting"),
+            record(sess, compacted ? L("上下文已压缩", "Context compacted") : L("正在压缩上下文", "Compacting context"))
+            let title = compacted ? L("\(agent.displayName) 已整理记忆", "\(agent.displayName) compacted")
+                                  : L("\(agent.displayName) 在整理记忆", "\(agent.displayName) compacting")
+            enqueue(Burst(kind: .compacting, agent: agent, title: title,
                           subtitle: L("压缩上下文", "Condensing earlier context"), duration: 2.8,
                           sourceSession: sess))
         case "TaskCompleted":
@@ -2127,6 +2138,7 @@ extension SessionStore {
     private func projectFinished(_ s:PalSession,failed:Bool,announce:Bool,at:Date) -> [AgentKind]? {
         guard !s.isDemo, settings.isEnabled(s.agent) else { return nil }
         if announce {
+            onReport?(s,failed,at,settings.showSnippets && !settings.privateDisplay && settings.keepFinishedCards)
             away.record(s,failed ? .failed : .done,at:at)
             if settings.focus == .quiet && !failed { quietCompletions += 1 }
         }

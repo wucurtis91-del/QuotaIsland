@@ -111,6 +111,21 @@ final class ObservationTests: XCTestCase {
         XCTAssertEqual(read(),["SessionDeleted"])
     }
 
+    func testArchiveMoveIsNotAlsoADeletion() throws {
+        let meta = "annotations/\(sid).pbtxt", file = "conversations/\(sid).db"
+        try write(meta,"title: \"Sample\"\n")
+        try write(file,"")
+        let reader = AntigravityActivityReader(home:root)
+        XCTAssertTrue(reader.scan(now:time).isEmpty)
+        try write(meta,"archived: true\n")
+        try FileManager.default.removeItem(at:root.appendingPathComponent(file))
+        XCTAssertEqual(reader.scan(now:time).map(\.event),["SessionArchived"])
+        XCTAssertTrue(reader.scan(now:time).isEmpty)
+        try write(meta,"archived: false\n")
+        try write(file,"")
+        XCTAssertEqual(reader.scan(now:time).map(\.event),["SessionRestored"])
+    }
+
     func testAntigravitySummaryFlagsMustAgree() throws {
         let db = "conversation_summaries.db"
         try sql(db,"create table conversations_fts(conversation_id text, archived integer); insert into conversations_fts values ('\(sid)',0),('\(sid)',0)")
@@ -145,6 +160,29 @@ final class ObservationTests: XCTestCase {
         XCTAssertEqual(read(),["PreCompact"])
         try write(path,line.replacingOccurrences(of:"91",with:"93").replacingOccurrences(of:"2023-",with:"2022-")+"\n")
         XCTAssertEqual(read(),[])
+    }
+
+    func testClaudeDesktopCompactionRequiresFreshMainBoundaryInMatchingTranscript() throws {
+        let file = "acct/org/local_\(sid).json"
+        let log = "projects/-tmp-demo/\(sid).jsonl"
+        let rootURL = root.appendingPathComponent("projects")
+        let watcher = ClaudeDesktopWatcher(root:root)
+        let meta = "{\"cliSessionId\":\"\(sid)\",\"cwd\":\"/tmp/demo\"}"
+        let line = """
+        {"type":"system","subtype":"compact_boundary","uuid":"\(UUID().uuidString)","timestamp":"2023-11-14T22:13:21.000Z","sessionId":"\(sid)","isSidechain":false}
+        """
+        try write(file,meta)
+        XCTAssertTrue(watcher.scan(now:time,projects:rootURL).isEmpty)
+        try write(log,[line.replacingOccurrences(of:"false",with:"true"),
+                       line.replacingOccurrences(of:"2023-",with:"2022-"),
+                       line.replacingOccurrences(of:sid,with:UUID().uuidString),line].joined(separator:"\n")+"\n")
+        try write(file,meta+" ")
+        let notices = watcher.scan(now:time.addingTimeInterval(2),projects:rootURL)
+        XCTAssertEqual(notices.map(\.event),["PreCompact"])
+        XCTAssertEqual(notices.first?.session,sid)
+        XCTAssertEqual(notices.first?.message(.claude)["compactCompleted"] as? Bool,true)
+        try write(file,meta+"  ")
+        XCTAssertTrue(watcher.scan(now:time.addingTimeInterval(4),projects:rootURL).isEmpty)
     }
 
     func testClaudeLocalRecordsPreserveIdentityAcrossAtomicWrites() throws {

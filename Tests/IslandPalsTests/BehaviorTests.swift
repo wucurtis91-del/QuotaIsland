@@ -133,6 +133,30 @@ final class BehaviorTests: XCTestCase {
         XCTAssertTrue(store.sessions.isEmpty)
     }
 
+    func testManualCompactionAfterACompletedTurnDoesNotReviveIt() {
+        let store = SessionStore()
+        store.handle(["event":"UserPromptSubmit","agent":"codex","session":"one","turnID":"first"])
+        store.handle(["event":"Stop","agent":"codex","session":"one","turnID":"first"])
+        let count = store.recentEvents.count
+        store.handle(LocalNotice(event:"PreCompact",session:"one",turn:"manual",item:"result").message(.codex))
+        XCTAssertEqual(store.recentEvents.count,count+1)
+        XCTAssertTrue(store.sessions.isEmpty)
+        store.handle(LocalNotice(event:"PreCompact",session:"one",turn:"manual",item:"result").message(.codex))
+        XCTAssertEqual(store.recentEvents.count,count+1)
+    }
+
+    func testHookAndConfirmedBoundaryAnimateOnceForEachAgent() {
+        for agent in AgentKind.allCases {
+            let store = SessionStore()
+            store.handle(["event":"PreCompact","agent":agent.rawValue,"session":"one"])
+            let count = store.recentEvents.count
+            store.handle(LocalNotice(event:"PreCompact",session:"one",item:"boundary").message(agent))
+            XCTAssertEqual(store.recentEvents.count,count)
+            XCTAssertEqual(store.burst?.kind.rawValue,"compacting")
+            XCTAssertTrue(store.sessions.isEmpty)
+        }
+    }
+
     func testMatchingGitAndCompactionHintsOnlyFireOnce() {
         let store = SessionStore()
         store.handle(["event":"UserPromptSubmit","agent":"codex","session":"one","turnID":"first"])

@@ -45,6 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SessionJumper.claudeLocalIdLookup = { [weak self] cli in
             self?.watcher.localId(forCLISession: cli)
         }
+        store.onReport = { session, failed, ended, names in
+            DailyReport.shared.record(session, failed:failed, ended:ended, names:names)
+        }
         store.onSendReply = { [weak self] reqId, payload in
             self?.server.sendReply(requestId: reqId, payload: payload) ?? false
         }
@@ -94,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         self.menu = menu
 
+        ReleaseUpdater.shared.startBackgroundUpdates()
         MonitorModule.start()
         // 已接入的 AI 如果钩子过时了（App 挪了位置、规格改了）就在后台悄悄更新；没接入过的不碰
         HookInstaller.shared.updateOnLaunch()

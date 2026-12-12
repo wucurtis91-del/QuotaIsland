@@ -93,6 +93,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(endOfTasks)
         refreshTaskRows(in: menu)
 
+        let report = NSMenuItem(title:L("任务日报…","Daily Task Report…"),action:#selector(showDailyReport),keyEquivalent:"")
+        report.target = self
+        menu.addItem(report)
         let prefs = NSMenuItem(title: L("偏好设置与桌面小组件…", "Settings & Widgets…"), action: #selector(openSettings), keyEquivalent: ",")
         prefs.target = self
         menu.addItem(prefs)
@@ -257,6 +260,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(toggle(L("跨桌面 Grill 快捷回复弹窗", "Cross-Space Quick Reply"), settings.autoQuickReply, #selector(toggleQuickReply)))
         menu.addItem(toggle(L("开机自动启动", "Launch at Login"), SMAppService.mainApp.status == .enabled, #selector(toggleLogin)))
         menu.addItem(.separator())
+        menu.addItem(toggle(L("自动下载新版，确认后安装","Download updates, ask before installing"),
+                            ReleaseUpdater.shared.automaticDownloads, #selector(toggleAutomaticDownloads)))
         let update = NSMenuItem(title: ReleaseUpdater.shared.menuTitle, action: #selector(checkForUpdates), keyEquivalent: "")
         update.target = self
         menu.addItem(update)
@@ -351,6 +356,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             NSWorkspace.shared.open(u)
         }
     }
+    @MainActor @objc private func showDailyReport() { DailyReportWindow.shared.open() }
+    @MainActor @objc private func toggleAutomaticDownloads() { ReleaseUpdater.shared.automaticDownloads.toggle() }
     @MainActor @objc private func checkForUpdates() { ReleaseUpdater.shared.check() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

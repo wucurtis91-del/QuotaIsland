@@ -123,6 +123,7 @@ struct TeamAssignmentRow: View {
         let title = settings.showSnippets ? teamText(task.title) : L("子任务","Subtask")
         let detail = settings.showSnippets ? teamText(task.detail ?? "") : ""
         let agent = task.agent
+        let held = task.status == "waiting" && CrossAITeamControl.holdTexts.contains(detail)
         HStack(spacing:10) {
             Group {
                 if let agent {
@@ -138,12 +139,26 @@ struct TeamAssignmentRow: View {
                     Text(title).font(Pal.title(12)).truncationMode(.middle)
                 }
                 HStack(spacing:6) {
-                    Text(stale && task.status == "running" ? L("待核实","Check status") : teamLabel(task.status)).fixedSize()
+                    Text(held ? L("暂缓启动","Deferred") :
+                         (stale && task.status == "running" ? L("待核实","Check status") : teamLabel(task.status))).fixedSize()
                         .foregroundStyle(task.priority == 0 ? Color.orange:Pal.ink2)
                     if !detail.isEmpty { Text(detail).foregroundStyle(Pal.ink2) }
                 }.font(Pal.label(11))
             }.help(detail.isEmpty ? title : title + "\n" + detail)
             Spacer(minLength:1)
+            if task.controlAvailable, settings.showSnippets, !settings.privateDisplay,
+               CrossAITeamControl.installed != nil {
+                let waiting = task.status == "waiting" || task.status == "running"
+                let label = held ? L("解除暂缓","Release hold") :
+                    (waiting ? L("查看并回复问题","Review question") : L("管理子任务","Manage subtask"))
+                Button {
+                    TeamControlWindow.shared.show(run:run,task:task,settings:settings)
+                } label: {
+                    Image(systemName:held ? "pause.circle" : waiting ? "arrowshape.turn.up.left" : "ellipsis.circle")
+                        .font(.system(size:14,weight:.medium)).frame(width:26,height:30)
+                        .foregroundStyle(waiting ? Color.orange:Pal.ink2).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+            }
             if settings.showSnippets, let path = task.artifact, CrossAITeamReader.artifactURL(path,run:run) != nil {
                 Button {
                     guard settings.showSnippets, !settings.privateDisplay, CrossAITeamReader.canReveal(path,run:run) else {
@@ -165,5 +180,193 @@ struct TeamAssignmentRow: View {
         }.opacity(settings.privateDisplay ? 0 : 1)
             .lineLimit(1).foregroundStyle(Pal.ink)
             .padding(.leading,22).padding(.trailing,12).frame(height:60)
+    }
+}
+
+/// The island can collapse as the cursor leaves it. Keep the confirmation and
+/// the draft in a separate, key-capable window until the user dismisses it.
+@MainActor
+private final class TeamControlWindow: NSObject, NSWindowDelegate {
+    static let shared = TeamControlWindow()
+    private var window: NSWindow?
+
+    func show(run:String, task:CrossAITeam.Assignment, settings:Settings) {
+        guard task.controlAvailable, settings.showSnippets, !settings.privateDisplay,
+              let agent = task.agent, settings.isEnabled(agent) else { return }
+        if let window {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps:true)
+            return
+        }
+        let panel = NSWindow(contentRect:NSRect(x:0,y:0,width:440,height:356),
+                             styleMask:[.titled,.closable],backing:.buffered,defer:false)
+        panel.title = L("管理子任务","Manage subtask") + " · QuotaIsland"
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        panel.appearance = NSAppearance(named:.darkAqua)
+        panel.collectionBehavior = [.moveToActiveSpace,.fullScreenAuxiliary]
+        panel.contentView = NSHostingView(rootView:TeamControlForm(run:run,task:task,settings:settings) {
+            [weak panel] in panel?.close()
+        })
+        window = panel
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps:true)
+    }
+
+    func windowWillClose(_ notification:Notification) {
+        guard let closed = notification.object as? NSWindow, closed === window else { return }
+        window = nil
+        DispatchQueue.main.async { closed.contentView = nil }
+    }
+}
+
+private struct TeamControlForm: View {
+    let run: String
+    let task: CrossAITeam.Assignment
+    @ObservedObject var settings: Settings
+    let close: () -> Void
+    @State private var context: CrossAITeamControl.Context?
+    @State private var draft = ""
+    @State private var feedback: String?
+    @State private var succeeded = false
+    @State private var pending: Task<Void,Never>?
+    private let client = CrossAITeamControl()
+
+    private var permitted: Bool {
+        settings.showSnippets && !settings.privateDisplay && task.agent.map(settings.isEnabled) == true
+    }
+    private var replacement: AgentKind? {
+        guard let next = context?.replacement, settings.isEnabled(next) else { return nil }
+        return next
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:14) {
+            if permitted, let agent = task.agent {
+                HStack(spacing:12) {
+                    PixelSprite(agent:agent,px:1.8).frame(width:42,height:42)
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(verbatim:teamText(task.title)).font(Pal.title(15)).lineLimit(1).truncationMode(.middle)
+                        Text("\(agent.displayName)  ·  \(task.id)  ·  \(run)")
+                            .font(Pal.label()).foregroundStyle(Pal.ink2).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                Divider()
+                if let feedback {
+                    Label(feedback,systemImage:succeeded ? "checkmark.circle" : "exclamationmark.triangle")
+                        .foregroundStyle(succeeded ? Pal.allAccent:Color.orange)
+                } else if let context {
+                    instructions(context)
+                } else {
+                    ProgressView(L("正在核对任务状态…","Checking task status…")).controlSize(.small)
+                }
+                Spacer(minLength:0)
+                HStack(spacing:10) {
+                    Button(L("关闭","Close"),action:close).keyboardShortcut(.cancelAction)
+                    Spacer()
+                    if pending != nil {
+                        ProgressView().controlSize(.small)
+                    } else if feedback == nil, let context {
+                        controls(context)
+                    }
+                }
+            }
+        }
+        .font(Pal.label(13)).foregroundStyle(Pal.ink)
+        .padding(22).frame(width:440,height:356,alignment:.topLeading)
+        .background(Color(red:0.065,green:0.083,blue:0.114))
+        .task {
+            guard permitted else { close(); return }
+            do {
+                context = try await client.prepare(run,task:task)
+            } catch { report(error) }
+        }
+        .onChange(of:permitted) { _,allowed in if !allowed { pending?.cancel(); close() } }
+        .onChange(of:settings.disabledAgents) { _,_ in pending?.cancel(); close() }
+        .onDisappear { pending?.cancel() }
+    }
+
+    @ViewBuilder
+    private func instructions(_ state:CrossAITeamControl.Context) -> some View {
+        if state.deferred {
+            Text(L("这项任务暂缓启动。解除后，它会按原有依赖重新排队。","This task is on hold. Releasing it restores its original dependencies."))
+            Text(state.teamStatus == "running"
+                ? L("团队正在运行，解除后可能立即调度。","The active team may dispatch it immediately.")
+                : L("团队目前未运行。解除后仍需协调者继续执行。","The coordinator must resume the team separately."))
+                .foregroundStyle(Pal.ink2)
+        } else if let q = state.question {
+            ScrollView {
+                Text(verbatim:q.body).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+            }.frame(height:66)
+            TextField(L("回复此子任务","Reply to this task"),text:$draft,axis:.vertical)
+                .lineLimit(2...3).textFieldStyle(.roundedBorder).disabled(pending != nil)
+            Text(draft.unicodeScalars.count > 4000
+                 ? L("回复最多 4000 字符","Maximum 4,000 characters")
+                 : state.teamStatus == "running"
+                 ? L("回复会写入本机团队记录，任务可能随即继续。","Saved in local team history. Work may continue immediately.")
+                 : L("回复写入本机团队记录，仍需协调者继续执行。","Saved in local team history. The coordinator must resume work."))
+                .font(Pal.label()).foregroundStyle(Pal.ink2)
+        } else {
+            if state.canDefer {
+                Text(L("暂缓启动会在团队中登记一条等待用户解除的问题。其他独立任务可以继续，正在运行的任务不受影响。",
+                       "Deferring posts a hold question to the team. Independent and running tasks are unaffected."))
+            }
+            if let replacement {
+                Text(L("改派给 \(replacement.displayName) 会清除原模型和推理强度设置，不会启动任务。",
+                       "Reassigning to \(replacement.displayName) clears the model and effort overrides without starting work."))
+                    .foregroundStyle(Pal.ink2)
+            } else if !state.canDefer {
+                Text(L("没有其他已启用的成员可接手。","No other enabled teammate can take over."))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func controls(_ state:CrossAITeamControl.Context) -> some View {
+        if state.deferred {
+            Button(L("解除暂缓","Release hold")) { submit(.release) }
+        } else if state.question != nil {
+            Button(L("发送回复","Send reply")) { submit(.reply(draft)) }
+                .buttonStyle(.borderedProminent).disabled(!CrossAITeamControl.validReply(draft))
+        } else {
+            if state.canDefer {
+                Button(L("暂缓启动","Defer start")) { submit(.deferStart) }
+            }
+            if let next = replacement {
+                Button(L("改派给 \(next.displayName)","Assign to \(next.displayName)")) { submit(.assign(next)) }
+            }
+        }
+    }
+
+    private func submit(_ action:CrossAITeamControl.Action) {
+        guard permitted, pending == nil, let context, feedback == nil else { return }
+        if case .assign(let agent) = action, agent != replacement { return }
+        let english = settings.language.isEnglish
+        pending = Task {
+            defer { pending = nil }
+            do {
+                try await client.confirm(action,task:task,expected:context,english:english)
+                succeeded = true
+                draft = ""
+                switch action {
+                case .assign(let agent): feedback = L("已改派给 \(agent.displayName)。","Assigned to \(agent.displayName).")
+                case .deferStart: feedback = L("已暂缓启动。点子任务旁的暂停图标可解除。","Start deferred. Open the pause icon beside the task to release it.")
+                case .release: feedback = L("已解除暂缓。","Hold released.")
+                case .reply: feedback = L("已将回复写入团队记录。","Reply saved to team history.")
+                }
+            } catch { report(error) }
+        }
+    }
+
+    private func report(_ error:Error) {
+        switch error {
+        case CrossAITeamControl.Failure.readOnly:
+            feedback = L("当前只能查看任务。请确认本机 cross-ai 支持团队操作。","View only. Check that your cross-ai installation supports team actions.")
+        case CrossAITeamControl.Failure.unconfirmed:
+            feedback = L("未收到操作回执。请核对最新团队状态再决定是否重试。","No confirmation received. Check the latest team state before retrying.")
+        default:
+            feedback = L("任务状态已变化或暂时无法操作。请从任务列表重新打开。","Task changed or unavailable. Reopen it from Tasks.")
+        }
     }
 }

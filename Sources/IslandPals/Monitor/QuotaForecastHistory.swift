@@ -15,6 +15,24 @@ struct QuotaForecastHistory: Codable, Equatable {
 
     private var windows: [String: Window] = [:]
 
+    /// Carry over only measured points in the matching active cycle when upgrading.
+    func seedTrends(for readings: [QuotaReading], now: Date) -> [AgentQuota] {
+        var points = [AgentQuota]()
+        for reading in readings where !reading.isAwaitingRefresh {
+            guard let old = windows[reading.mergeKey], let next = reading.resetsAt,
+                  old.reset > now, abs(old.reset.timeIntervalSince(next)) <= 60 else { continue }
+            for sample in old.samples where sample.time < reading.fetchedAt &&
+                (0...7200).contains(now.timeIntervalSince(sample.time)) {
+                var point = reading.asAgentQuota
+                point.fetchedAt = sample.time
+                point.remainingPercent = sample.remaining
+                point.resetsAt = old.reset
+                points.append(point)
+            }
+        }
+        return points
+    }
+
     mutating func project(_ readings: [QuotaReading], now: Date) -> [AgentQuota] {
         let cutoff = now.addingTimeInterval(-2 * 3600)
         windows = windows.filter { window in

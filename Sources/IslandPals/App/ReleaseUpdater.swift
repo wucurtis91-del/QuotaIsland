@@ -9,7 +9,7 @@ struct QuotaRelease: Decodable {
     let prerelease: Bool
     let assets: [Asset]
 
-    struct Asset: Decodable {
+    struct Asset: Decodable, Equatable {
         let name: String
         let browser_download_url: URL
         let size: Int
@@ -40,8 +40,82 @@ final class ReleaseUpdater {
     private static let releases = URL(string: "https://github.com/wucurtis91-del/QuotaIsland/releases")!
     private static let latest = URL(string: "https://api.github.com/repos/wucurtis91-del/QuotaIsland/releases/latest")!
     private var checking = false
-    private var lastMenuCheck = Date.distantPast
-    private var availableBuild: Int?
+    private var available: QuotaRelease.Asset?
+    private var downloaded: QuotaRelease.Asset?
+    private weak var menuItem: NSMenuItem?
+    private var timer: Timer?
+    private var background: Task<Void,Never>?
+    private let defaults: UserDefaults
+    private let archives: ReleaseArchiveStore
+    private let injectedRelease: (() async throws -> QuotaRelease?)?
+    private static let downloadsKey = "updates.automaticDownloads"
+    static let interval: TimeInterval = 6 * 3600
+
+    init(defaults: UserDefaults = .standard, archives: ReleaseArchiveStore = .shared,
+         release: (() async throws -> QuotaRelease?)? = nil) {
+        self.defaults = defaults
+        self.archives = archives
+        self.injectedRelease = release
+    }
+
+    var automaticDownloads: Bool {
+        get { defaults.object(forKey:Self.downloadsKey) as? Bool ?? true }
+        set {
+            guard newValue != automaticDownloads else { return }
+            defaults.set(newValue, forKey:Self.downloadsKey)
+            background?.cancel()
+            downloaded = nil
+            if newValue {
+                refreshInBackground()
+            } else {
+                let archives = archives
+                background = Task { await archives.clear() }
+            }
+            menuItem?.title = menuTitle
+        }
+    }
+
+    /// Check metadata at launch and every six hours. No background path can
+    /// present an alert, unzip a file or modify the running application.
+    func startBackgroundUpdates() {
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval:Self.interval, repeats:true) { [weak self] _ in
+            Task { @MainActor in self?.refreshInBackground() }
+        }
+        timer.tolerance = 60
+        timer.fireDate = Date().addingTimeInterval(Self.interval)
+        RunLoop.main.add(timer, forMode:.common)
+        self.timer = timer
+        refreshInBackground()
+    }
+
+    @discardableResult
+    func refreshInBackground() -> Task<Void,Never> {
+        background?.cancel()
+        let work = Task(priority:.utility) { [weak self] in
+            guard let self, !checking else { return }
+            defer { menuItem?.title = menuTitle }
+            do {
+                if !automaticDownloads { await archives.clear() }
+                let release = try await fetchRelease()
+                try Task.checkCancellation()
+                guard let asset = release?.updateAsset, asset == available, automaticDownloads else {
+                    downloaded = nil
+                    await archives.clear()
+                    return
+                }
+                _ = try await archives.archive(for:asset, persist:true)
+                try Task.checkCancellation()
+                if automaticDownloads && available == asset { downloaded = asset }
+            } catch {
+                // A failed poll must not disturb the user. Manual checks report errors.
+                if !Task.isCancelled { downloaded = nil }
+            }
+        }
+        background = work
+        return work
+    }
+
     private var pendingFetch: Task<QuotaRelease?, Error>?
 
     private var installedBuild: Int {
@@ -52,26 +126,29 @@ final class ReleaseUpdater {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
         let current = "\(version) (\(installedBuild)) · "
         if checking { return current + L("正在检查或安装…", "Checking or installing…") }
-        if let availableBuild {
+        if let availableBuild = available?.build {
+            if downloaded == available {
+                return current + L("已下载 Build \(availableBuild) · 查看并安装…", "Build \(availableBuild) ready · Review…")
+            }
             return current + L("可更新到 Build \(availableBuild)…", "Update to Build \(availableBuild)…")
         }
         return current + L("检查更新…", "Check for Updates…")
     }
 
-    /// Refresh only when the menu is opened; keep network failures out of the way
-    /// unless the user explicitly asks to check.
     func refreshMenuItem(_ item: NSMenuItem) {
-        guard Date().timeIntervalSince(lastMenuCheck) >= 6 * 3600 else { return }
-        lastMenuCheck = Date()
-        Task { [weak item] in
-            _ = try? await fetchRelease()
-            item?.title = menuTitle
-        }
+        menuItem = item
+        item.title = menuTitle
+        startBackgroundUpdates()
     }
 
     private func fetchRelease() async throws -> QuotaRelease? {
-        if let pendingFetch { return try await pendingFetch.value }
+        if let pendingFetch {
+            let release = try await pendingFetch.value
+            updateAvailability(release)
+            return release
+        }
         let task = Task<QuotaRelease?, Error> {
+            if let injectedRelease { return try await injectedRelease() }
             var request = URLRequest(url: Self.latest, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -83,19 +160,24 @@ final class ReleaseUpdater {
         pendingFetch = task
         defer { pendingFetch = nil }
         let release = try await task.value
-        if let build = release?.updateAsset?.build, build > installedBuild {
-            availableBuild = build
-        } else {
-            availableBuild = nil
-        }
+        updateAvailability(release)
         return release
+    }
+
+    private func updateAvailability(_ release: QuotaRelease?) {
+        if let build = release?.updateAsset?.build, build > installedBuild {
+            available = release?.updateAsset
+        } else {
+            available = nil
+        }
+        if downloaded != available { downloaded = nil }
     }
 
     func check() {
         guard !checking else { return }
         checking = true
         Task {
-            defer { checking = false }
+            defer { checking = false; menuItem?.title = menuTitle }
             do {
                 guard let release = try await fetchRelease() else {
                     show(L("没有找到可访问的正式版本", "No accessible release found"), detail: "Build \(installedBuild)", page: true)
@@ -120,6 +202,9 @@ final class ReleaseUpdater {
                 NSApp.activate(ignoringOtherApps: true)
                 switch alert.runModal() {
                 case .alertFirstButtonReturn:
+                    // A prefetch may already be close to finishing. Re-read and
+                    // authenticate its bytes against the manually fetched release.
+                    await background?.value
                     let destination = Bundle.main.bundleURL
                     let currentBuild = installedBuild
                     try await Task.detached(priority: .userInitiated) {
@@ -152,6 +237,65 @@ private struct UpdateError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// One disposable, content-verified ZIP. Cached bytes are copied into a fresh
+/// Data value before hashing, so extraction never reads a mutable cache file.
+actor ReleaseArchiveStore {
+    static let shared = ReleaseArchiveStore()
+    private let file: URL
+    private let loader: (URL, Int) async throws -> Data
+
+    init(file: URL? = nil, loader: @escaping (URL, Int) async throws -> Data = ReleaseArchiveStore.download) {
+        self.file = file ?? FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("com.keao.islandpals/Updates/latest.zip")
+        self.loader = loader
+    }
+
+    func clear() {
+        // Delete only the designated file, never a directory at that path.
+        _ = unlink(file.path)
+    }
+
+    func archive(for asset: QuotaRelease.Asset, persist: Bool) async throws -> Data {
+        let source = try ReleaseInstall.validatedURL(asset)
+        try Task.checkCancellation()
+        if let attrs = try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+           attrs.isRegularFile == true, attrs.isSymbolicLink == false, attrs.fileSize == asset.size,
+           let bytes = try? Data(contentsOf:file), matches(bytes,asset) {
+            return bytes
+        }
+        clear()
+        let bytes = try await loader(source,asset.size)
+        try Task.checkCancellation()
+        guard matches(bytes,asset) else {
+            throw UpdateError(L("下载包的 SHA-256 与发布记录不一致。", "The download does not match the release SHA-256."))
+        }
+        if persist {
+            try Task.checkCancellation()
+            try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),
+                withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            try bytes.write(to:file,options:.atomic)
+        }
+        return bytes
+    }
+
+    private func matches(_ bytes:Data, _ asset:QuotaRelease.Asset) -> Bool {
+        bytes.count == asset.size &&
+            "sha256:" + SHA256.hash(data:bytes).map { String(format:"%02x",$0) }.joined() == asset.digest
+    }
+
+    private static func download(_ url: URL, size:Int) async throws -> Data {
+        let request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:60)
+        let (path,response) = try await URLSession.shared.download(for:request)
+        defer { try? FileManager.default.removeItem(at:path) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              response.url?.scheme == "https",
+              try path.resourceValues(forKeys:[.fileSizeKey]).fileSize == size else {
+            throw URLError(.badServerResponse)
+        }
+        return try Data(contentsOf:path)
+    }
+}
+
 enum ReleaseInstall {
     private static let bundleID = "com.keao.islandpals"
     // QuotaIsland's Apple signing team; identify the publisher independently of the archive.
@@ -181,20 +325,15 @@ enum ReleaseInstall {
               fm.isWritableFile(atPath: parent.path) else {
             throw UpdateError(L("请从可写的“应用程序”目录启动 QuotaIsland，或从发布页面手动更新。", "Launch QuotaIsland from a writable Applications folder or install from Releases."))
         }
-        let url = try validatedURL(asset)
-        let (download, response) = try await URLSession.shared.download(from: url)
-        defer { try? fm.removeItem(at: download) }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        let bytes = try Data(contentsOf: download, options: .mappedIfSafe)
-        guard bytes.count == asset.size, "sha256:" + SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == asset.digest else {
-            throw UpdateError(L("下载包的 SHA-256 与发布记录不一致。", "The download does not match the release SHA-256."))
-        }
+        let bytes = try await ReleaseArchiveStore.shared.archive(for:asset,persist:false)
 
         // Stage on the destination's volume so the final swap is atomic. A failed check
         // leaves the running bundle untouched, and the previous copy survives until relaunch.
         let stage = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
         var swapped = false
         defer { if !swapped { try? fm.removeItem(at: stage) } }
+        let download = stage.appendingPathComponent("verified.zip")
+        try bytes.write(to:download,options:.withoutOverwriting)
         let candidate = stage.appendingPathComponent("IslandPals.app", isDirectory: true)
         try run("/usr/bin/ditto", ["-x", "-k", download.path, stage.path])
         guard try candidate.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
