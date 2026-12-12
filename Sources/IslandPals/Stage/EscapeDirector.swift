@@ -230,10 +230,16 @@ final class EscapeDirector {
     // MARK: - 观察者与定时器管理
 
     private var isFeatureAllowed: Bool {
-        Settings.shared.stageEscapeMode != .off && !Etiquette.reduceMotion
+        Settings.shared.focus == .normal && Settings.shared.stageEscapeMode != .off && !Etiquette.reduceMotion
     }
 
     private func setupObservers() {
+        Settings.shared.$focus.dropFirst().receive(on:DispatchQueue.main)
+            .sink { [weak self] focus in
+                if focus != .normal { self?.abort("focus mode") }
+                self?.syncOutingTimer()
+            }
+            .store(in:&bag)
         Settings.shared.$stageEscapeMode
             .dropFirst()
             .sink { [weak self] mode in

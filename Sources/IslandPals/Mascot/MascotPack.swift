@@ -543,7 +543,7 @@ final class CompiledPack {
         "walk", "ball", "dance", "signature", "waiting", "dizzy", "squish",
     ]
     private static let requiredBurstKeys = [
-        "hello", "done", "archived", "waiting", "error", "compacting", "push",
+        "hello", "done", "archived", "restored", "deleted", "stopped", "waiting", "error", "compacting", "push",
     ]
     private static let requiredMoodKeys = [
         "normal", "tired", "exhausted", "refreshed",

@@ -59,6 +59,11 @@ struct QuotaForecastHistory: Codable, Equatable {
         guard span >= 1800 else { return .collecting }
         let used = first.remaining - remaining
         guard used > 0 else { return .flat }
+        // One rounded change in a whole hour is insufficient evidence for
+        // extrapolation. In particular, a 0.1 point tick can move a weekly
+        // projection by hours while the actual balance stays unchanged.
+        let decreases = zip(window.samples,window.samples.dropFirst()).filter { $0.remaining > $1.remaining }.count
+        guard decreases >= 2 else { return .collecting }
         let rate = used * 3600 / span
         return .projection(emptyAt: time.addingTimeInterval(remaining * 3600 / rate),
                            pointsPerHour: rate, observedMinutes: Int(span / 60))

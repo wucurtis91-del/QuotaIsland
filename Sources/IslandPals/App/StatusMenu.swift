@@ -86,8 +86,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let header = NSMenuItem()
-        header.isEnabled = false
+        let header = NSMenuItem(title:"",action:#selector(openTaskList),keyEquivalent:"")
+        header.target = self
+        header.toolTip = L("打开任务和最近完成的会话","Show tasks and recent results")
         menu.addItem(header)
         menu.addItem(endOfTasks)
         refreshTaskRows(in: menu)
@@ -101,37 +102,63 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(refreshQ)
         menu.addItem(.separator())
 
+        let focusMenu = NSMenu()
+        for mode in IslandFocus.allCases {
+            for minutes in (mode == .normal ? [0] : [0,30,60,120]) {
+                let suffix = minutes == 0 ? "" : L(" · \(minutes) 分钟"," · \(minutes) min")
+                let option = NSMenuItem(title:mode.label+suffix,action:#selector(changeFocus(_:)),keyEquivalent:"")
+                option.target = self
+                option.representedObject = [mode.rawValue,String(minutes)]
+                option.state = settings.focus == mode && minutes == 0 && settings.focusUntil == nil ? .on : .off
+                focusMenu.addItem(option)
+            }
+            if mode != .presentation { focusMenu.addItem(.separator()) }
+        }
+        let end = settings.focusUntil.map { " · " + $0.formatted(date:.omitted,time:.shortened) } ?? ""
+        let focus = NSMenuItem(title:settings.focus.label+end,action:nil,keyEquivalent:"")
+        focus.submenu = focusMenu
+        menu.addItem(focus)
+
         let demo = NSMenu()
-        let demos: [(String, String, AgentKind?)] = [
-            (L("跨桌面 Grill 追问小窗", "Cross-Space Grill Popup"), "grill", .claude),
-            (L("跨桌面权限确认小窗", "Permission Approval Popup"), "approval", .claude),
-            (L("三个一起跑（测试大图标跳转）", "Run All 3 Agents"), "three", nil),
-            (L("完成冲击波动画", "Completion Shockwave"), "done", .claude),
-            (L("全部演示一遍（约 70 秒）", "Full Demo Tour (~70s)"), "all", nil),
-            (L("打招呼", "Greeting"), "hello", nil),
-            (L("Claude 开始干活", "Start Claude"), "start", .claude),
-            (L("Codex 开始干活", "Start Codex"), "start", .codex),
-            (L("Antigravity 开始干活", "Start Antigravity"), "start", .antigravity),
-            (L("轮一遍干活动画", "Cycle Tool Animations"), "tools", .claude),
-            (L("边干边玩", "Idle Play"), "play", .claude),
-            (L("归档", "Archive"), "archive", .claude),
-            (L("出错", "Error"), "error", .claude),
-            (L("整理记忆", "Compacting"), "compact", .claude),
-            (L("推代码", "Git Push"), "push", .claude),
-            (L("全部收起", "Clear All"), "clear", nil),
-            (L("彩蛋：生日", "Egg: Birthday"), "egg-birthday", nil),
-            (L("彩蛋：双子座流星雨", "Egg: Geminids"), "egg-geminids", .antigravity),
-            (L("彩蛋：日食", "Egg: Eclipse"), "egg-eclipse", .antigravity),
-            (L("彩蛋：屏保撞角", "Egg: Screensaver Corner"), "egg-saver", .codex),
-            (L("出岛：周边", "Outing: Nearby"), "outing-perimeter", nil),
-            (L("出岛：满屏", "Outing: Full Screen"), "outing-fullscreen", nil),
-        ]
-        for (title, kind, agent) in demos {
-            let it = NSMenuItem(title: title, action: #selector(runDemo(_:)), keyEquivalent: "")
+        func add(_ menu:NSMenu,_ title:String,_ name:String,_ agent:AgentKind? = nil) {
+            let it = NSMenuItem(title:title,action:#selector(runDemo(_:)),keyEquivalent:"")
             it.target = self
-            it.representedObject = [kind, agent?.rawValue ?? ""]
+            it.representedObject = [name,agent?.rawValue ?? ""]
+            menu.addItem(it)
+        }
+        let scenes = [
+            ("start",L("开始工作","Start")),("tools",L("工具动作","Tool actions")),("play",L("边干边玩","Idle play")),
+            ("grill",L("提问与选择","Questions")),("approval",L("审批","Approval")),("wait",L("等待确认","Waiting")),
+            ("compact",L("压缩上下文","Compact context")),("context",L("上下文余量","Context warning")),
+            ("step",L("计划进度","Plan step")),("commit",L("提交代码","Commit")),("push",L("推送代码","Push")),
+            ("archive",L("归档","Archive")),("restore",L("取消归档","Restore")),("delete",L("删除","Delete")),
+            ("stop",L("手动停止","Stop")),("error",L("失败","Error")),("done",L("完成","Done")),
+            ("quota",L("额度提醒","Quota warning"))
+        ]
+        for agent in AgentKind.allCases {
+            let list = NSMenu()
+            for (kind,title) in scenes { add(list,title,kind,agent) }
+            if agent == .codex { add(list,L("安全模式彩蛋","Safe mode egg"),"egg-safe",agent) }
+            let it = NSMenuItem(title:agent.displayName,action:nil,keyEquivalent:"")
+            it.submenu = list
             demo.addItem(it)
         }
+        demo.addItem(.separator())
+        add(demo,L("离开简报","While away"),"briefing")
+        add(demo,L("同时编辑同一文件","Concurrent edits"),"collision")
+        add(demo,L("三家合演","Group finish"),"ensemble")
+        add(demo,L("三家一起工作","All three at work"),"three")
+        add(demo,L("打招呼","Greeting"),"hello")
+        add(demo,L("动画巡演（约 70 秒）","Animation tour (~70s)"),"all")
+        demo.addItem(.separator())
+        add(demo,L("生日","Birthday"),"egg-birthday")
+        add(demo,L("双子座流星雨","Geminids"),"egg-geminids",.antigravity)
+        add(demo,L("日食","Eclipse"),"egg-eclipse",.antigravity)
+        add(demo,L("屏保撞角","Screensaver"),"egg-saver",.codex)
+        add(demo,L("出岛到周边","Outing nearby"),"outing-perimeter")
+        add(demo,L("满屏出岛","Full-screen outing"),"outing-fullscreen")
+        demo.addItem(.separator())
+        add(demo,L("停止演示","Stop preview"),"clear")
         let demoItem = NSMenuItem(title: L("演示", "Demo"), action: nil, keyEquivalent: "")
         demoItem.submenu = demo
         menu.addItem(demoItem)
@@ -249,6 +276,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     @objc private func openSettings() {
         SettingsWindowController.shared.show(store: store, model: model, systemTrusted: systemTrusted ?? { false })
     }
+    @objc private func openTaskList() { store.onShowTab?(.tasks) }
+
     @objc private func refreshQuotas() {
         MonitorModule.refreshNow()
         TokenAnalyticsStore.shared.refreshNow()
@@ -258,6 +287,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         guard let key = sender.representedObject as? String,
               let s = store.visibleSessions.first(where: { $0.key == key }) else { return }
         store.jump(to: s)
+    }
+    @objc private func changeFocus(_ sender:NSMenuItem) {
+        guard let args = sender.representedObject as? [String], args.count == 2,
+              let focus = IslandFocus(rawValue:args[0]),let minutes = Int(args[1]) else { return }
+        settings.setFocus(focus,minutes:minutes == 0 ? nil : minutes)
     }
     @objc private func runDemo(_ sender: NSMenuItem) {
         guard let pair = sender.representedObject as? [String] else { return }

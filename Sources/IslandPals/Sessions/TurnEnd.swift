@@ -97,7 +97,7 @@ struct TurnEndInput: Equatable {
     func verdict() -> TurnEndVerdict {
         switch (stopReason ?? "").uppercased() {
         case "USER_CANCELED", "USER_CANCELLED": return .canceled
-        case "ERROR": return .failed
+        case "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED": return .failed
         default: break
         }
         if wrappedUp { return alreadyCelebrated ? .quiet : .celebrate }

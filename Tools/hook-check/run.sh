@@ -119,8 +119,9 @@ checktwo() {
 import json, sys
 home, b = sys.argv[1], sys.argv[2]
 x = json.load(open(home + "/.codex/hooks.json"))["hooks"]["PreToolUse"]
-ok = (len(x) == 3 and x[0]["hooks"][0]["command"].startswith("'" + b + "'") and "matcher" not in x[0]
+ok = (len(x) == 4 and x[0]["hooks"][0]["command"].startswith("'" + b + "'") and "matcher" not in x[0]
       and x[1]["hooks"][0]["command"] == "guard.sh" and x[1]["matcher"] == "Bash"
+      and x[3]["matcher"] == "request_user_input_async" and x[3]["hooks"][0]["timeout"] == 300
       and x[2]["matcher"] == "request_user_input" and x[2]["hooks"][0]["command"].startswith("'" + b + "'"))
 sys.exit(0 if ok else 1)
 PYEOF

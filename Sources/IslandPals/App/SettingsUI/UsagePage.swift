@@ -303,7 +303,7 @@ private extension AgentQuota {
     var outlookDetail: String {
         switch outlook {
         case .collecting:
-            return L("预测至少需要三次新读数，覆盖 30 分钟。", "Needs three fresh readings spanning at least 30 minutes.")
+            return L("预测需要至少三次读数、两次下降，覆盖 30 分钟。", "Needs three readings and two drops over at least 30 minutes.")
         case .projection(let emptyAt, let rate, let minutes):
             let pace = String(format: "%.1f", rate)
             let basis = L("近 \(minutes) 分钟平均每小时消耗 \(pace) 个百分点。", "Over \(minutes) min, usage averaged \(pace) percentage points per hour.")

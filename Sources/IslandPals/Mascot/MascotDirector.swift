@@ -385,9 +385,13 @@ final class MascotDirector {
         UserDefaults.standard.set(lastArchiveDay, forKey: "mascot.egg.crab.buried_treasure.archiveDay")
     }
 
-    func noteError(_ a: AgentKind) {
-        // 留作钩子（当前 Codex 未装 StopFailure，safe_mode 本包不触发）
-        _ = a
+    static func safeModeDue(_ agent:AgentKind, now:Date = Date(), roll:Int = Int.random(in:0..<200),
+                            defaults:UserDefaults = .standard) -> Bool {
+        let key = "mascot.egg.robot.safe_mode"
+        guard agent == .codex, roll == 0,
+              now.timeIntervalSince1970 - defaults.double(forKey:key) >= 86400 else { return false }
+        defaults.set(now.timeIntervalSince1970,forKey:key)
+        return true
     }
 
     func noteFinish() {
@@ -887,7 +891,8 @@ enum MascotStage {
             return true
         }
 
-        guard let idx = MascotPacks.index(burst.agent), let v = idx.burst[burst.kind] else {
+        guard let idx = MascotPacks.index(burst.agent),
+              let v = burst.moment == .safeMode ? idx.eggs["safe_mode"] : idx.burst[burst.kind] else {
             return false
         }
         let pack = idx.pack

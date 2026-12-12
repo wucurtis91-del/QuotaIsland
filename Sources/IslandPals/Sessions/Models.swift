@@ -38,10 +38,15 @@ enum Activity: String, CaseIterable {
     /// 工具名 → 动画。
     static func forTool(_ raw: String) -> Activity {
         let t = raw.lowercased()
-        if ["askuserquestion", "ask_question", "request_user_input", "exitplanmode"].contains(t) { return .waiting }
+        if ["askuserquestion", "ask_question", "request_user_input", "request_user_input_async", "exitplanmode", "exit_plan_mode"].contains(t) { return .waiting }
+        if t.contains("cua_repl") || t.contains("computer_use") || t.contains("browser") { return .browsing }
+        if ["update_steps", "update_focus", "manage_task", "enter_plan_mode", "enterplanmode"].contains(t) { return .planning }
+        if ["webrun", "web_run", "web.run"].contains(t) { return .searching }
+        if t.contains("wait_agent") || t.contains("send_input") || t.contains("list_agents") ||
+            t.contains("close_agent") || t.contains("resume_agent") || t.hasPrefix("collaboration") { return .subagent }
         if t == "task" || t == "agent" || t.contains("spawn") || t.contains("subagent") { return .subagent }
         if t.contains("claude-in-chrome") || t.contains("claude_browser") || t.contains("computer-use")
-            || t.contains("browser") || t.contains("playwright") { return .browsing }
+            || t.contains("playwright") { return .browsing }
         if t.contains("update_plan") || t.contains("todo") || t.hasPrefix("task") { return .planning }
         if t == "bash" || t.contains("shell") || t.contains("exec") || t.contains("command")
             || t.contains("terminal") || t == "killshell" || t == "bashoutput" { return .typing }
@@ -77,7 +82,7 @@ struct PalSession: Identifiable, Equatable {
     var entrypoint: String? = nil      // CLAUDE_CODE_ENTRYPOINT
     var hostBundleId: String? = nil    // 承载会话的 App
     var itermSessionId: String? = nil
-    var rootSessionId: String? = nil   // Antigravity 子代理所属的根会话
+    var rootSessionId: String? = nil   // 子代理所属的根会话
     var turnAsk: String? = nil         // 回合结束 wrap_up 的提问（等你决定）
     var turnAskOptions: [String] = []  // wrap_up 的选项预览（仅展示，不可点）
     var turnAskNotified: String? = nil // 已弹过卡片的 turnAsk，避免重复发卡
@@ -94,6 +99,22 @@ struct PalSession: Identifiable, Equatable {
     var isPlaceholder: Bool = false
     var id: String { key }
     var workTitleIDs: [String] = []
+    var turnID: String? = nil
+    var projectPath: String? = nil
+    var branch: String? = nil
+    var stepTitle: String? = nil
+    var subtaskNames: [String:String] = [:]
+    var contextUsed: Int? = nil
+    var contextLimit: Int? = nil
+    var outputs: [String] = []
+    var contextFraction: Double? {
+        guard let used = contextUsed, let limit = contextLimit, limit > 0, (0...limit).contains(used) else { return nil }
+        return Double(used) / Double(limit)
+    }
+    var rootKey: String {
+        guard let id = rootSessionId, !id.isEmpty else { return key }
+        return agent.rawValue + ":" + id
+    }
     var codexTitleIDs: [String] {
         guard agent == .codex, !isDemo else { return [] }
         return isDesktopWorkTurn ? workTitleIDs : [sessionId]
@@ -120,7 +141,13 @@ struct JumpNotice: Identifiable, Equatable {
 }
 
 enum BurstKind: String {
-    case hello, started, done, archived, waiting, error, compacting, push
+    case hello, started, done, archived, restored, deleted, stopped, waiting, error, compacting, push
+}
+
+enum IslandMoment: Equatable {
+    case briefing([AgentKind]), collision([AgentKind]), ensemble([AgentKind])
+    case context, quota, safeMode
+    var opensPanel: Bool { self != .safeMode }
 }
 
 struct Burst: Identifiable, Equatable {
@@ -141,6 +168,13 @@ struct Burst: Identifiable, Equatable {
     var isBirthday: Bool = false
     var animationVariant: Int = 0
     var isWorkConsent = false
+    var moment: IslandMoment? = nil
+    var preview = false
+    var isPreview: Bool { preview || sourceSession?.isDemo == true }
+    var canJump: Bool {
+        !isPreview && ![.hello, .archived, .restored, .deleted].contains(kind) &&
+            (isWorkConsent || sourceSession != nil || moment?.opensPanel == true)
+    }
 }
 
 enum PopKind { case step, commit }
@@ -165,6 +199,15 @@ struct QuickReplyOption: Identifiable, Equatable {
     let label: String
     let detail: String?
     let recommended: Bool
+    /// Keep the original label for the reply, and show the recommendation only once.
+    var displayLabel: String {
+        guard recommended else { return label }
+        for suffix in ["（推荐）","(推荐)","（推薦）","(推薦)","(recommended)","（recommended）"] where label.lowercased().hasSuffix(suffix) {
+            let value = String(label.dropLast(suffix.count)).trimmingCharacters(in:.whitespaces)
+            if !value.isEmpty { return value }
+        }
+        return label
+    }
 }
 
 /// 单道 AskUserQuestion（参考 Coucou 的 AskQuestion.swift，支持 1-4 题、副标题说明与多选）。

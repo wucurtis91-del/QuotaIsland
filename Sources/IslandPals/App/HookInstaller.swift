@@ -416,7 +416,7 @@ enum HookSpec {
 
     static let claudeEvents = ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Elicitation",
                                "Stop", "StopFailure", "SubagentStart", "SubagentStop", "PreCompact", "SessionEnd",
-                               "TaskCompleted"]
+                               "TaskCompleted", "Interrupt"]
     static let codexEvents = ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "PreCompact", "SubagentStop", "Stop"]
 
     static func events(for agent: HookAgent) -> [String] {
@@ -472,6 +472,8 @@ enum HookSpec {
                 return [
                     group(matcher: nil, [hook(command(bin: bin, ["codex"]), timeout: 5)]),
                     group(matcher: "request_user_input", [hook(command(bin: bin, ["codex"], interactive: true), timeout: 300)]),
+                    // Desktop 用独立名字。只追加，保留已信任的 Plan 和普通钩子的内容和位置。
+                    group(matcher: "request_user_input_async", [hook(command(bin: bin, ["codex"], interactive: true), timeout: 300)]),
                 ]
             }
             return [group(matcher: nil, [hook(command(bin: bin, ["codex"]), timeout: 5)])]
@@ -486,9 +488,9 @@ enum HookSpec {
             HookJSONMember("PreInvocation", .array([hook(command(bin: bin, ["antigravity", "PreInvocation"]), timeout: 5)])),
             HookJSONMember("Stop", .array([hook(command(bin: bin, ["antigravity", "Stop"]), timeout: 5)])),
             HookJSONMember("PreToolUse", .array([
-                // 提问（ask_question）等你在岛上回答；命令（run_command）只在 Antigravity 按自己的设置本来就要问你时才等，
+                // 所有工具都可播动作。仅提问（ask_question）等你在岛上回答，命令（run_command）只在 Antigravity 按自己的设置本来就要问你时才等，
                 // Turbo、急切自动执行下只是通知，立刻返回、什么都不打印（见 islandpals-hook 的 agyCommandWaits）。
-                group(matcher: "run_command|ask_question",
+                group(matcher: ".*",
                       [hook(command(bin: bin, ["antigravity", "PreToolUse"], interactive: true), timeout: 300)]),
             ])),
         ])

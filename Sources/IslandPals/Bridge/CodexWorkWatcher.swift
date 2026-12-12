@@ -25,6 +25,16 @@ struct CodexWorkTurns {
         let date: Date
     }
     private(set) var completions: [Completion] = []
+    struct Notice {
+        let event: String
+        let session: String
+        let date: Date
+    }
+    private var notices: [Notice] = []
+    mutating func drainNotices() -> [Notice] {
+        defer { notices.removeAll(keepingCapacity:true) }
+        return notices
+    }
 
     mutating func drainCompletions() -> [Completion] {
         defer { completions.removeAll() }
@@ -57,6 +67,21 @@ struct CodexWorkTurns {
         let route = "[browser-session-registry] IAB_LIFECYCLE "
         switch message {
         case "[AppServerConnection] response_routed":
+            if let method = field("method"),
+               let event = ["thread/archive":"SessionArchived", "thread/unarchive":"SessionRestored",
+                            "thread/delete":"SessionDeleted", "turn/interrupt":"Interrupt",
+                            "thread/compact/start":"PreCompact"][method] {
+                guard field("errorCode") == "null", let session = id("conversationId") ?? id("threadId") else { return }
+                if ["SessionArchived", "SessionDeleted", "Interrupt"].contains(event) {
+                    lastEnd[session] = date
+                    if let key = turns.first(where: { $0.value.ids.contains(session) && $0.value.started <= date })?.key {
+                        turns.removeValue(forKey:key)
+                    }
+                    completions.removeAll { $0.turn.ids.contains(session) && $0.date <= date }
+                }
+                notices.append(Notice(event:event,session:session,date:date))
+                return
+            }
             // Steering an existing turn also sends addUserMessage. Keep the original start.
             guard field("method") == "turn/addUserMessage", field("errorCode") == "null",
                   let conversation = id("conversationId"), date > (lastEnd[conversation] ?? .distantPast) else { return }
@@ -180,6 +205,7 @@ final class CodexWorkWatcher {
             && $0.lastPathComponent.contains("-t0-") }))
     }
 
+    var onNotice: ((CodexWorkTurns.Notice) -> Void)?
     var onUpdate: (([String: CodexWorkTurns.Turn], [CodexWorkTurns.Completion]) -> Void)?
 
     func start() {
@@ -210,7 +236,7 @@ final class CodexWorkWatcher {
         let now = Date()
         let current = Self.desktopPID()
         if now >= nextConfigCheck {
-            enabled = hooks.status(.codex).state == .current
+            enabled = hooks.status(.codex).pointsAtThisApp
             nextConfigCheck = now.addingTimeInterval(10)
         }
         let wasActive = !turns.turns.isEmpty
@@ -241,9 +267,13 @@ final class CodexWorkWatcher {
             for line in events.sorted() { turns.consume(line[...], since: processStart) }
         }
         let completed = turns.drainCompletions().filter { $0.date >= launched }
-        if wasActive || !turns.turns.isEmpty || !completed.isEmpty {
+        let notices = turns.drainNotices().filter { $0.date >= launched }
+        if wasActive || !turns.turns.isEmpty || !completed.isEmpty || !notices.isEmpty {
             let snapshot = turns.turns
-            DispatchQueue.main.async { [weak self] in self?.onUpdate?(snapshot, completed) }
+            DispatchQueue.main.async { [weak self] in
+                notices.forEach { self?.onNotice?($0) }
+                self?.onUpdate?(snapshot, completed)
+            }
         }
     }
 
@@ -263,7 +293,10 @@ final class CodexWorkWatcher {
                 if !cursor.discardLine, cursor.partial.distance(from: cursor.partial.startIndex, to: newline) <= 8192 {
                     let line = String(decoding: cursor.partial[..<newline], as: UTF8.self)
                     if line.contains("session route") || line.contains("reassigned browser use route")
-                        || line.contains("received turn-complete") || line.contains(" method=turn/addUserMessage ") {
+                        || line.contains("received turn-complete") || line.contains(" method=turn/addUserMessage ")
+                        || line.contains(" method=turn/interrupt ") || line.contains(" method=thread/archive ")
+                        || line.contains(" method=thread/unarchive ") || line.contains(" method=thread/delete ")
+                        || line.contains(" method=thread/compact/start ") {
                         events.append(line)
                     }
                 }

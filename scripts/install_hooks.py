@@ -55,7 +55,7 @@ AGY_GROUP = "island-pals"
 EVENTS = {
     "claude": ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Elicitation",
                "Stop", "StopFailure", "SubagentStart", "SubagentStop", "PreCompact", "SessionEnd",
-               "TaskCompleted"],
+               "TaskCompleted", "Interrupt"],
     "codex": ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "PreCompact", "SubagentStop", "Stop"],
     "antigravity": [],
 }
@@ -87,13 +87,14 @@ def spec_groups(agent, ev, b):
         if ev in ("PermissionRequest", "Elicitation"):
             return [{"matcher": "", "hooks": [hook(cmd(b, "claude", interactive=True), 300)]}]
         return [{"matcher": "", "hooks": [hook(cmd(b, "claude"), 5)]}]
-    # Codex 的组不带 matcher（只有接 request_user_input 的那组带）
+    # Codex 的组不带 matcher（两组提问除外）
     if ev == "PermissionRequest":
         return [{"hooks": [hook(cmd(b, "codex", interactive=True), 300)]}]
     if ev == "PreToolUse":
         # Plan 模式的提问要等你在岛上回答；新的一组放后面，原来那组的位置不变（Codex 按位置记信任）
         return [{"hooks": [hook(cmd(b, "codex"), 5)]},
-                {"matcher": "request_user_input", "hooks": [hook(cmd(b, "codex", interactive=True), 300)]}]
+                {"matcher": "request_user_input", "hooks": [hook(cmd(b, "codex", interactive=True), 300)]},
+                {"matcher": "request_user_input_async", "hooks": [hook(cmd(b, "codex", interactive=True), 300)]}]
     return [{"hooks": [hook(cmd(b, "codex"), 5)]}]
 
 
@@ -101,8 +102,8 @@ def agy_group(b):
     return {
         "PreInvocation": [hook(cmd(b, "antigravity", "PreInvocation"), 5)],
         "Stop": [hook(cmd(b, "antigravity", "Stop"), 5)],
-        # ask_question 等你在岛上回答；run_command 只在 Antigravity 自己本来就要问你时才等，Turbo 下只是通知（不拦）
-        "PreToolUse": [{"matcher": "run_command|ask_question",
+        # 所有工具都可播动作，只有 ask_question 等你在岛上回答，run_command 只在 Antigravity 自己本来就要问你时才等，Turbo 下只是通知（不拦）
+        "PreToolUse": [{"matcher": ".*",
                         "hooks": [hook(cmd(b, "antigravity", "PreToolUse", interactive=True), 300)]}],
     }
 

@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = IslandModel()
     let server = EventServer()
     let watcher = ClaudeDesktopWatcher()
+    let observation = ActivityObservation()
     let workConsent = WorkConsentWatcher()
     let codexTitles = CodexSidebarTitles(home: CodexSidebarTitles.home)
     let codexWork = CodexWorkWatcher()
@@ -46,7 +47,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.server.sendReply(requestId: reqId, payload: payload) ?? false
         }
         server.onExpire = { [weak self] reqId, hungUp in self?.store.requestExpired(reqId, hungUp: hungUp) }
-        watcher.onArchived = { [weak self] title, cli in self?.store.archived(title: title, cliSession: cli) }
+        let forward: (AgentKind,LocalNotice) -> Void = { [weak self] agent,notice in
+            guard Settings.shared.isEnabled(agent) else { return }
+            self?.store.handle(notice.message(agent))
+        }
+        watcher.onEvent = { forward(.claude,$0) }
+        observation.onEvent = forward
+        observation.onFamilies = { [weak self] agent,map in self?.store.setFamilies(map,for:agent) }
+        observation.start()
+        codexWork.onNotice = { forward(.codex, LocalNotice(event:$0.event,session:$0.session,date:$0.date)) }
         watcher.start()
         codexTitles.start(store: store)
         codexWork.onUpdate = { [weak self] turns, completed in self?.store.updateWorkTurns(turns, completed: completed) }
@@ -64,6 +73,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !server.start() { NSLog("IslandPals: 没能打开事件通道") }
 
         MascotPacks.preload()
+        store.onShowTab = { [weak self] tab in
+            self?.model.peekTab = tab
+            if tab == .tasks, self?.store.briefing.isEmpty == false { self?.model.briefingExpanded = true }
+            self?.model.pinned = true
+            self?.model.peek = true
+        }
         let island = IslandWindowController(store: store, model: model)
         island.show()
         self.island = island

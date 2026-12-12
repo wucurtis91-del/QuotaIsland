@@ -109,7 +109,7 @@ let qbin = "'/Applications/Island Pals.app/Contents/MacOS/islandpals-hook'"
 let claude = try! HookTransform.install(.claude, into: nil, bin: bin)
 let claudeHooks = claude["hooks"]!
 if case .object(let m) = claudeHooks {
-    check(m.map(\.key) == HookSpec.claudeEvents, "Claude：12 个事件、按规格顺序")
+    check(m.map(\.key) == HookSpec.claudeEvents, "Claude：13 个事件、按规格顺序")
 }
 let pre = claudeHooks["PreToolUse"]!.arrayValue!
 check(pre.count == 2, "Claude PreToolUse 两组")
@@ -121,8 +121,8 @@ for ev in ["PermissionRequest", "Elicitation"] {
     check(claudeHooks[ev]! == J("[{\"matcher\":\"\",\"hooks\":[{\"type\":\"command\",\"command\":\"\(qbin) claude --interactive\",\"timeout\":300}]}]"),
           "Claude \(ev)：--interactive，300 秒")
 }
-for ev in ["UserPromptSubmit", "Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "PreCompact", "SessionEnd", "TaskCompleted"] {
-    check(claudeHooks[ev]! == J("[{\"matcher\":\"\",\"hooks\":[{\"type\":\"command\",\"command\":\"\(qbin) claude\",\"timeout\":5}]}]"),
+for ev in ["UserPromptSubmit", "Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "PreCompact", "SessionEnd", "TaskCompleted", "Interrupt"] {
+    check(claudeHooks[ev] == J("[{\"matcher\":\"\",\"hooks\":[{\"type\":\"command\",\"command\":\"\(qbin) claude\",\"timeout\":5}]}]"),
           "Claude \(ev)：5 秒")
 }
 let codex = try! HookTransform.install(.codex, into: nil, bin: appBin)
@@ -132,17 +132,17 @@ if case .object(let m)? = codex["hooks"] {
 }
 check(codex["hooks"]?["PermissionRequest"] == J("[{\"hooks\":[{\"type\":\"command\",\"command\":\"\(appBin) codex --interactive\",\"timeout\":300}]}]"),
       "Codex PermissionRequest：--interactive，300 秒")
-check(codex["hooks"]?["PreToolUse"] == J("[{\"hooks\":[{\"type\":\"command\",\"command\":\"\(appBin) codex\",\"timeout\":5}]},{\"matcher\":\"request_user_input\",\"hooks\":[{\"type\":\"command\",\"command\":\"\(appBin) codex --interactive\",\"timeout\":300}]}]"),
-      "Codex PreToolUse：普通一组 + request_user_input → --interactive，300 秒")
+check(codex["hooks"]?["PreToolUse"] == J("[{\"hooks\":[{\"type\":\"command\",\"command\":\"\(appBin) codex\",\"timeout\":5}]},{\"matcher\":\"request_user_input\",\"hooks\":[{\"type\":\"command\",\"command\":\"\(appBin) codex --interactive\",\"timeout\":300}]},{\"matcher\":\"request_user_input_async\",\"hooks\":[{\"type\":\"command\",\"command\":\"\(appBin) codex --interactive\",\"timeout\":300}]}]"),
+      "Codex PreToolUse：保留普通和 Plan 的位置 + request_user_input_async → --interactive，300 秒")
 check(codex["hooks"]?["Stop"] == J("[{\"hooks\":[{\"type\":\"command\",\"command\":\"\(appBin) codex\",\"timeout\":5}]}]"), "Codex Stop：5 秒")
 let agy = try! HookTransform.install(.antigravity, into: nil, bin: appBin)
 check(agy == J("""
 {"island-pals": {
   "PreInvocation": [{"type":"command","command":"\(appBin) antigravity PreInvocation","timeout":5}],
   "Stop": [{"type":"command","command":"\(appBin) antigravity Stop","timeout":5}],
-  "PreToolUse": [{"matcher":"run_command|ask_question","hooks":[{"type":"command","command":"\(appBin) antigravity PreToolUse --interactive","timeout":300}]}]
+  "PreToolUse": [{"matcher":".*","hooks":[{"type":"command","command":"\(appBin) antigravity PreToolUse --interactive","timeout":300}]}]
 }}
-"""), "Antigravity：island-pals 一整组（含 run_command|ask_question → --interactive，300 秒）")
+"""), "Antigravity：island-pals 一整组（含 .* → --interactive，300 秒）")
 
 // MARK: - 4) 别人的条目原样保留、可重复、可卸干净
 
@@ -263,7 +263,7 @@ let float5 = J(HookJSONWriter.pythonStyle(inst1).replacingOccurrences(of: "\"tim
 check(HookTransform.state(.claude, root: float5, bin: appBin) == .current, "5.0 当 5 → 仍是最新")
 check(HookTransform.state(.antigravity, root: agyOthers, bin: appBin) == .outdated, "Antigravity 旧版（没有 PreToolUse）→ 需要更新")
 check(HookTransform.state(.antigravity, root: agyInst, bin: appBin) == .current, "Antigravity 刚装好 → 最新")
-let agySorted = J("{\"island-pals\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"\(appBin) antigravity PreToolUse --interactive\",\"timeout\":300,\"type\":\"command\"}],\"matcher\":\"run_command|ask_question\"}],\"PreInvocation\":[{\"command\":\"\(appBin) antigravity PreInvocation\",\"timeout\":5,\"type\":\"command\"}],\"Stop\":[{\"command\":\"\(appBin) antigravity Stop\",\"timeout\":5,\"type\":\"command\"}]}}")
+let agySorted = J("{\"island-pals\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"\(appBin) antigravity PreToolUse --interactive\",\"timeout\":300,\"type\":\"command\"}],\"matcher\":\".*\"}],\"PreInvocation\":[{\"command\":\"\(appBin) antigravity PreInvocation\",\"timeout\":5,\"type\":\"command\"}],\"Stop\":[{\"command\":\"\(appBin) antigravity Stop\",\"timeout\":5,\"type\":\"command\"}]}}")
 check(HookTransform.state(.antigravity, root: agySorted, bin: appBin) == .current, "键顺序不同不算过时")
 
 // MARK: - 6) 读写文件（只在临时文件夹里）

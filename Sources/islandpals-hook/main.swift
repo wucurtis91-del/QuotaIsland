@@ -16,8 +16,8 @@ let token = PalsWire.readToken()
 // App 里 SessionStore.demo 认的演示名（和它保持一致）。不在这里的名字 App 会忽略，这里先在终端说一声。
 let demoKinds: Set<String> = [
     "all", "hello", "start", "three", "grill", "approval", "approval-risk", "approval-edit",
-    "tools", "play", "done", "archive", "wait", "error", "compact", "push", "commit", "clear",
-    "egg-birthday", "egg-geminids", "egg-eclipse", "egg-saver", "outing-perimeter", "outing-fullscreen",
+    "tools", "play", "done", "archive", "restore", "delete", "stop", "step", "wait", "error", "compact", "push", "commit", "clear",
+    "egg-birthday", "egg-safe", "briefing", "collision", "ensemble", "context", "quota", "egg-geminids", "egg-eclipse", "egg-saver", "outing-perimeter", "outing-fullscreen",
 ]
 
 if first == "demo" {
@@ -71,6 +71,9 @@ out["session"] = str("session_id", "sessionId", "conversationId", "conversation_
 let agyToolCall = payload["toolCall"] as? [String: Any]
 let toolName = str("tool_name", "toolName") ?? (agyToolCall?["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 if let t = toolName { out["tool"] = t }
+if let id = str("turn_id", "turnId") { out["turnID"] = id }
+if event == "Interrupt", let reason = str("reason") { out["interruptReason"] = reason }
+if let id = str("tool_use_id", "toolUseId") ?? (agyToolCall?["id"] as? String) { out["toolID"] = id }
 // 子代理（Task、后台工作流）里触发的钩子带 agent_id；主线程没有。App 靠它区分「主线程在等你」和「后台还在跑」。
 if let v = str("agent_id", "agentId") { out["subagentId"] = v }
 if let v = str("agent_type", "agentType") { out["subagentType"] = v }
@@ -108,7 +111,27 @@ do {
         }
     }
 }
-if let c = str("cwd") { out["cwd"] = c }
+let workspace = str("cwd","workspaceRoot","workspace_root","projectPath","workingDirectory")
+    ?? (payload["workspacePaths"] as? [String])?.first
+if let cwd = workspace {
+    out["cwd"] = cwd
+    if let project = ProjectSignals.project(cwd) {
+        out["projectPath"] = project.folder
+        out["branch"] = project.branch
+    }
+}
+let context = ProjectSignals.context(fields:payload) ?? {
+    guard event != "PreCompact", let file = str("transcript_path","transcriptPath") else { return nil }
+    if agent == "codex" { return ProjectSignals.codexContext(file) }
+    if agent == "claude", let limit = payload["context_window"] as? Int, limit > 0 {
+        return ProjectSignals.claudeContext(file,limit:limit)
+    }
+    return nil
+}()
+if let context {
+    out["contextUsed"] = context.used
+    out["contextLimit"] = context.limit
+}
 if let n = str("notification_type", "notificationType") { out["ntype"] = n }
 if let m = str("message") { out["message"] = oneLine(m, 140) }
 if let prompt = str("prompt", "lastUserInput", "last_user_input") {
@@ -131,7 +154,7 @@ if let v = env["CLAUDE_CODE_HOST_SESSION_ID"], !v.isEmpty { out["hostSession"] =
 if let v = env["CLAUDE_CODE_ENTRYPOINT"], !v.isEmpty { out["entrypoint"] = v }
 if let v = env["__CFBundleIdentifier"], !v.isEmpty { out["hostBundle"] = v }
 if let v = env["ITERM_SESSION_ID"], !v.isEmpty { out["itermSession"] = v }
-if let v = str("rootConversationId", "root_conversation_id") { out["rootSession"] = v }
+if let v = str("rootConversationId", "root_conversation_id", "parent_session_id", "parentConversationId", "parent_thread_id") { out["rootSession"] = v }
 
 // 系统自己把会话叫醒（后台任务做完、别的会话发来消息……），不是你发的新消息。
 if event == "UserPromptSubmit", let p = payload["prompt"] as? String, TurnSignals.isAutoWake(prompt: p) {
@@ -142,6 +165,7 @@ if event == "UserPromptSubmit", let p = payload["prompt"] as? String, TurnSignal
 //   Claude Code：background_tasks（还在跑的后台活）、session_crons（定好了待会儿叫醒它）
 //   Antigravity：fullyIdle 为 false = 后台还有活；terminationReason；计划状态从对话记录里读
 if event == "Stop" {
+    var final = str("last_assistant_message","lastAssistantMessage","finalResponse")
     if let bg = payload["background_tasks"] as? [Any] { out["bgTasks"] = bg.count }
     if let cr = payload["session_crons"] as? [Any] { out["wakeups"] = cr.count }
     if agent == "antigravity" {
@@ -151,12 +175,18 @@ if event == "Stop" {
             let turn = TurnSignals.antigravityTurn(transcriptAt: tp)
             if let s = turn.steps { out["planSteps"] = s }
             if let t = turn.lastTool { out["lastTool"] = t }
+            final = final ?? turn.finalResponse
         }
+    }
+    if let final {
+        let files = ProjectSignals.deliverables(text:final,paths:[],cwd:workspace)
+        if !files.isEmpty { out["outputs"] = files }
     }
 }
 
-// 三家的提问工具：Claude 的 AskUserQuestion、Codex 的 request_user_input（Plan 模式）、Antigravity 的 ask_question。
-let questionTools: Set<String> = ["askuserquestion", "request_user_input", "ask_question"]
+// 三家的提问工具：Claude 的 AskUserQuestion、Codex 的 request_user_input（Plan 模式）和 request_user_input_async（桌面版）、Antigravity 的 ask_question。
+let codexQuestions: Set<String> = ["request_user_input", "request_user_input_async"]
+let questionTools: Set<String> = codexQuestions.union(["askuserquestion", "ask_question"])
 
 struct AskQ {
     let text: String
@@ -167,6 +197,7 @@ struct AskQ {
 
 /// 把三家提问的参数统一成题目列表：
 ///   Claude / Codex：questions 是数组，选项是 {label, description}，多选叫 multiSelect（Codex 没有多选）；
+///   Codex 桌面异步提问也会用 title 作为题目，选项直接是字符串。
 ///   Antigravity：questions 是一段 JSON 文字，选项是字符串数组，多选叫 is_multi_select。
 func askQuestions(_ input: [String: Any]?) -> [AskQ] {
     guard let input else { return [] }
@@ -177,17 +208,29 @@ func askQuestions(_ input: [String: Any]?) -> [AskQ] {
               let arr = (try? JSONSerialization.jsonObject(with: d)) as? [[String: Any]] {
         raw = arr
     }
-    return raw.compactMap { q in
-        guard let text = q["question"] as? String, !text.isEmpty else { return nil }
+    // Never silently discard part of a form or return the wrong choice when
+    // two labels would look identical on the island. Leave it to the client.
+    guard (1...4).contains(raw.count) else { return [] }
+    var result: [AskQ] = []
+    var seen = Set<String>()
+    for q in raw {
+        guard let text = (q["question"] ?? q["title"]) as? String, !oneLine(text, 180).isEmpty,
+              seen.insert(oneLine(text, 180)).inserted else { return [] }
         var opts: [(label: String, desc: String?)] = []
         if let os = q["options"] as? [[String: Any]] {
             for o in os { if let l = o["label"] as? String, !l.isEmpty { opts.append((l, o["description"] as? String)) } }
         } else if let os = q["options"] as? [String] {
             for l in os where !l.isEmpty { opts.append((l, nil)) }
         }
-        let multi = (q["multiSelect"] as? Bool) ?? (q["is_multi_select"] as? Bool) ?? false
-        return AskQ(text: text, header: (q["header"] as? String) ?? "", multi: multi, options: opts)
+        if let options = q["options"], !(options is NSNull) {
+            guard let array = options as? [Any], array.count == opts.count, opts.count <= 4,
+                  Set(opts.map { oneLine($0.label, 64) }).count == opts.count,
+                  opts.allSatisfy({ !oneLine($0.label, 64).isEmpty }) else { return [] }
+        }
+        let multi = (q["multiSelect"] as? Bool) ?? (q["is_multi_select"] as? Bool) ?? (q["isMultiSelect"] as? Bool) ?? false
+        result.append(AskQ(text: text, header: (q["header"] as? String) ?? "", multi: multi, options: opts))
     }
+    return result
 }
 
 /// 岛上的回答（选项是截短过的）对回题目和选项原文；只打了字没逐题答的，算第一题的答案。
@@ -224,16 +267,26 @@ func answeredReason(_ answers: [(q: AskQ, picks: [String], many: Bool)], agyStyl
 let skippedReason = "用户在 QuotaIsland 灵动岛跳过了这个问题，没有选任何一项。请按你自己的判断继续，真要用户决定时再问。"
 
 // 工具输入：摘取小信号，以及 AskUserQuestion / PermissionRequest 的展示信息。
-let rawToolInput = (payload["tool_input"] ?? payload["toolInput"] ?? agyToolCall?["args"]) as? [String: Any]
-if let input = rawToolInput {
-    var cmd = (input["command"] as? String) ?? (input["CommandLine"] as? String) ?? ""
-    if cmd.isEmpty, let arr = input["command"] as? [String] { cmd = arr.joined(separator: " ") }
-    // 只认真正在跑的 git push / commit（某一段命令的开头），不认 grep "git push" 这种只是提到的
-    func runsGit(_ sub: String) -> Bool {
-        cmd.range(of: #"(^|[;&|(\n])\s*git(\s+-[cC]\s+\S+|\s+--\S+)*\s+"# + sub + #"\b"#, options: .regularExpression) != nil
+let rawToolInput: [String: Any]? = {
+    let value = payload["tool_input"] ?? payload["toolInput"] ?? agyToolCall?["args"]
+    if let dict = value as? [String:Any] { return dict }
+    guard let encoded = value as? String, encoded.utf8.count <= 262144 else { return nil }
+    return try? JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String:Any]
+}()
+if event == "PreToolUse", let name = toolName {
+    var candidates: [String:String] = [:]
+    let input = rawToolInput ?? ["input":payload["tool_input"] as? String ?? ""]
+    for path in ProjectSignals.writePaths(name,input) {
+        guard let file = ProjectSignals.localFile(path,cwd:workspace) else { continue }
+        candidates[file] = ProjectSignals.signature(file) ?? "absent"
     }
-    if runsGit("push") { out["kind"] = "push" }
-    else if runsGit("commit") { out["kind"] = "commit" }
+    if !candidates.isEmpty { out["writeCandidates"] = candidates }
+}
+if let input = rawToolInput {
+    let cmd = ToolSignals.isCommandTool(toolName ?? "") ? ToolSignals.command(input) ?? "" : ""
+    let git = ToolSignals.git(cmd)
+    if let kind = git.kind { out["kind"] = kind }
+    if git.commit && git.push { out["alsoCommit"] = true }
     if !cmd.isEmpty { out["summary"] = "\(toolName ?? "Command"): \(oneLine(cmd, 110))" }
     else if let fp = (input["file_path"] ?? input["path"]) as? String, !fp.isEmpty {
         out["summary"] = "\(toolName ?? "File"): \((fp as NSString).lastPathComponent)"
@@ -327,7 +380,7 @@ let toolLower = (toolName ?? "").lowercased()
 // Turbo、急切自动执行这些不问的设置下，这一下只是通知：不等 App、什么都不打印，App 卡住或没开也拦不住它。
 // 那份设置只管桌面版：命令行（agy）不看它，自己在终端里问、--print 时直接拒，所以命令行的命令也只通知。
 let agyCommandWaits: Bool = {
-    guard agent == "antigravity", event == "PreToolUse", interactiveFlag, !questionTools.contains(toolLower),
+    guard agent == "antigravity", event == "PreToolUse", interactiveFlag, toolLower == "run_command",
           !AntigravityRules.isCLISession(transcriptPath: str("transcriptPath"),
                                          artifactDirectoryPath: str("artifactDirectoryPath")) else { return false }
     let s = AntigravityRules.readPermissionSettings()
@@ -413,8 +466,8 @@ if isApprovalEvent {
 if agent == "claude" && event == "PreToolUse" && toolLower == "askuserquestion" && !interactiveFlag {
     exit(0)
 }
-// Codex 同理：request_user_input 另有一组带 --interactive 的 PreToolUse
-if agent == "codex" && event == "PreToolUse" && toolLower == "request_user_input" && !interactiveFlag {
+// Codex 同理：两种提问工具各有一组带 --interactive 的 PreToolUse
+if agent == "codex" && event == "PreToolUse" && codexQuestions.contains(toolLower) && !interactiveFlag {
     exit(0)
 }
 
@@ -427,13 +480,14 @@ func emit(_ obj: [String: Any]) {
 
 // 要等你在岛上回复的钩子（装的时候带 --interactive，超时 300 秒）：
 //   Claude Code：PermissionRequest、Elicitation、AskUserQuestion
-//   Codex：PermissionRequest、request_user_input 的 PreToolUse
+//   Codex：PermissionRequest、request_user_input 和 request_user_input_async 的 PreToolUse
 //   Antigravity：PreToolUse 的 ask_question；run_command 只在它自己本来就要问你时（agyCommandWaits）
-let isInteractive = interactiveFlag && (
+let completeQuestion = !questionTools.contains(toolLower) || out["questions"] != nil
+let isInteractive = interactiveFlag && completeQuestion && (
     (agent == "claude" && (event == "PermissionRequest" || event == "Elicitation"
                            || (event == "PreToolUse" && toolLower == "askuserquestion")))
-    || (agent == "codex" && (event == "PermissionRequest" || (event == "PreToolUse" && toolLower == "request_user_input")))
-    || (agent == "antigravity" && event == "PreToolUse" && (questionTools.contains(toolLower) || agyCommandWaits))
+    || (agent == "codex" && (event == "PermissionRequest" || (event == "PreToolUse" && codexQuestions.contains(toolLower))))
+    || (agent == "antigravity" && event == "PreToolUse" && (toolLower == "ask_question" || agyCommandWaits))
 )
 
 if isInteractive {

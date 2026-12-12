@@ -495,6 +495,9 @@ enum StageScenes {
 
     /// 事件展开态（完成 / 归档 / 推送 / 等待 / 出错 / 欢迎）大动画。
     static func burst(_ P: Painter, burst: Burst, size: CGSize, now: Date, mood: PalMood) {
+        if let special = burst.moment,
+           ProjectMoments.draw(P,moment:special,age:now.timeIntervalSince(burst.start),
+                               reduceMotion:NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { return }
         if MascotStage.burst(P, burst: burst, size: size, now: now) { return }
         MascotRenderer.burstScene(P, burst, size: size, t: now.timeIntervalSinceReferenceDate, mood: mood)
     }

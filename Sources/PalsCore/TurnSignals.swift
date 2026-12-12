@@ -51,6 +51,10 @@ public enum TurnSignals {
         var op: [String: Any] = [:]
         if let list = stepList(input["items"] ?? input["plan"] ?? input["todos"] ?? input["steps"]) {
             op["items"] = list.map { normStatus($0["status"] as? String) }
+            if let row = list.first(where: { normStatus($0["status"] as? String) == "active" }),
+               let title = (row["step"] ?? row["title"] ?? row["content"] ?? row["description"]) as? String {
+                op["current"] = String(title.split(whereSeparator: \.isWhitespace).joined(separator:" ").prefix(80))
+            }
         }
         if (input["advance"] as? Bool) == true { op["advance"] = true }
         if let d = input["done"] as? [Any] {
@@ -90,6 +94,8 @@ public enum TurnSignals {
         public var steps: [String]?
         /// 这一回合最后调用的工具（exit_plan_mode = 等你看计划，ask_question = 等你回答）。
         public var lastTool: String?
+        /// Only the last completed public model reply. Consumed locally by the hook for links.
+        public var finalResponse: String?
     }
 
     /// Antigravity 的 Stop 只带对话记录路径，计划状态要自己从记录里读。
@@ -106,18 +112,32 @@ public enum TurnSignals {
 
     public static func antigravityTurn(transcript text: String) -> AgyTurn {
         var out = AgyTurn()
+        var sawModel = false
         for line in text.split(separator: "\n", omittingEmptySubsequences: true).reversed() {
-            if line.contains("\"type\":\"USER_INPUT\"") { break }
-            guard line.contains("\"tool_calls\"") || line.contains("\"toolCalls\""),
-                  let d = line.data(using: .utf8),
-                  let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
-                  let calls = (obj["tool_calls"] ?? obj["toolCalls"]) as? [[String: Any]] else { continue }
+            guard line.contains("USER_INPUT") || line.contains("PLANNER_RESPONSE") ||
+                  line.contains("\"tool_calls\"") || line.contains("\"toolCalls\""),
+                  let d = line.data(using:.utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with:d)) as? [String:Any] else { continue }
+            if obj["type"] as? String == "USER_INPUT" { break }
+            let calls = (obj["tool_calls"] ?? obj["toolCalls"]) as? [[String:Any]] ?? []
+            if !sawModel, obj["type"] as? String == "PLANNER_RESPONSE" {
+                sawModel = true
+                if calls.isEmpty, obj["source"] as? String == "MODEL", obj["status"] as? String == "DONE",
+                   let text = obj["content"] as? String {
+                    out.finalResponse = String(text.prefix(65536))
+                }
+            }
             for call in calls.reversed() {
                 guard let name = (call["name"] as? String)?.lowercased(), !name.isEmpty else { continue }
                 if out.lastTool == nil { out.lastTool = name }
-                if out.steps == nil, name == "update_steps",
-                   let list = stepList((call["args"] as? [String: Any])?["steps"]) {
-                    out.steps = list.map { normStatus($0["status"] as? String) }
+                if out.steps == nil, name == "update_steps" {
+                    var args = call["args"] as? [String:Any]
+                    if args == nil, let str = call["args"] as? String {
+                        args = try? JSONSerialization.jsonObject(with:Data(str.utf8)) as? [String:Any]
+                    }
+                    if let list = stepList(args?["steps"]) {
+                        out.steps = list.map { normStatus($0["status"] as? String) }
+                    }
                 }
             }
             if out.lastTool != nil && out.steps != nil { break }

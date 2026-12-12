@@ -21,6 +21,9 @@ final class WidgetSync {
         started = true
         let hub = MonitorHub.shared
         let settings = Settings.shared
+        settings.$focus.dropFirst().receive(on:DispatchQueue.main)
+            .sink { [weak self] _ in self?.syncNow(force:true) }
+            .store(in:&bag)
 
         hub.$quotas
             .combineLatest(hub.$primaryQuota, hub.$moods, settings.$widgetDisabledAgents.combineLatest(settings.$language))
@@ -135,7 +138,7 @@ final class WidgetSync {
                 sevenDayTokens: usage.sevenDayTokens > 0 ? usage.sevenDayTokens : nil,
                 activeSessions: sessionStore == nil ? nil : agentSessions.count,
                 activity: topSession?.activity.rawValue,
-                sessionTitle: topSession?.title
+                sessionTitle: Settings.shared.privateDisplay ? nil : topSession?.title
             )
         }
 

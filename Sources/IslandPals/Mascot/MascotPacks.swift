@@ -34,7 +34,7 @@ final class PackIndex {
         self.activity = act
 
         var bst: [BurstKind: Variants] = [:]
-        for k in [BurstKind.hello, .done, .archived, .waiting, .error, .compacting, .push] {
+        for k in [BurstKind.hello, .done, .archived, .restored, .deleted, .stopped, .waiting, .error, .compacting, .push] {
             if let v = p.burst[k.rawValue] { bst[k] = v }
         }
         bst[.started] = act[.thinking]
@@ -118,7 +118,16 @@ enum MascotPacks {
         loadedAt = Date()
 
         for ch in MascotCharacter.allCases {
-            guard let url = Bundle.main.url(forResource: ch.rawValue, withExtension: "json", subdirectory: "Mascots") else {
+            var resource = Bundle.main.url(forResource: ch.rawValue, withExtension: "json", subdirectory: "Mascots")
+            #if DEBUG
+            // SwiftPM test runners do not have the app bundle assembled by build.sh.
+            if resource == nil {
+                let root = (0..<4).reduce(URL(fileURLWithPath:#filePath)) { url,_ in url.deletingLastPathComponent() }
+                let file = root.appendingPathComponent("Resources/Mascots/\(ch.rawValue).json")
+                if FileManager.default.fileExists(atPath:file.path) { resource = file }
+            }
+            #endif
+            guard let url = resource else {
                 NSLog("IslandPals: 动作包 %@ 未找到，回退手绘画法", ch.rawValue)
                 continue
             }

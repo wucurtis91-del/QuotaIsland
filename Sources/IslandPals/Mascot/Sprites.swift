@@ -18,13 +18,11 @@ enum Sprites {
         "O": hex(0xD97757),   // Claude 官方暖橙
         "o": hex(0xB65B3E),   // 橙色阴影
         "K": hex(0x161618),   // 眼睛深黑
-        "L": hex(0xFFFFFF),   // 机身顶光纯白
-        "W": hex(0xECECE8),   // 机器人主体白
-        "w": hex(0xC5C6C2),   // 白色阴影
-        "V": hex(0x1E2026),   // 面罩深黑
-        "C": hex(0x72F2D6),   // 机器人荧光眼
-        "A": hex(0x19C37D),   // Codex 官方绿天线灯
-        "G": hex(0x8E9096),   // 金属灰
+        "A": hex(0x7CF6D9),
+        "B": hex(0x1A6FD6),
+        "C": hex(0x93D6FF),
+        "D": hex(0x38A8FF),
+        "E": hex(0x143057),
     ]
 
     static func grid(_ rows: [String]) -> PixelGrid {
@@ -48,24 +46,20 @@ enum Sprites {
         grid([crab[0], "..OOOOOOO..", "..OKOOOKO.."] + Array(crab.dropFirst(3))),
     ]
 
-    // Codex：官方像素小机器人（11x10，顶灯天线 + 深色面罩 + 青绿双瞳）
+    // 与 robot.json 的 stand 逐像素一致。缺少资源时也保留蓝色机身和终端提示符。
     static let robot = [
         ".....A.....",
-        ".....G.....",
-        ".WLLLLLLLW.",
-        ".WVVVVVVVW.",
-        ".WVCVVVCVW.",
-        ".WVVVVVVVW.",
-        ".wWWWWWWWw.",
-        "...WWWWW...",
-        "..GWwAwWG..",
-        "...G...G...",
+        ".....B.....",
+        "..CCCCCCC..",
+        ".DEEEEEEED.",
+        ".DEAEEEEED.",
+        ".DEEAEEEED.",
+        "DDEAEEAAEDD",
+        ".DDDDDDDDD.",
+        "..BDDDDDB..",
+        "..BB...BB..",
     ]
-    static let robotFrames: [PixelGrid] = [
-        grid(robot),
-        grid(Array(robot.prefix(9)) + ["....G.G...."]),
-        grid(Array(robot.prefix(4)) + [".WVVVVVVVW."] + Array(robot.dropFirst(5))),
-    ]
+    static let robotFrames: [PixelGrid] = Array(repeating: grid(robot), count: 3)
 
     // 反重力 / Gemini：官方四角星像素风（13x13，更锐利的四角星芒 + 官方蓝紫粉渐变）
     static func star(blink: Bool) -> PixelGrid {

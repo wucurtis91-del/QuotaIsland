@@ -361,7 +361,7 @@ struct IslandView: View {
         if L.mode == .expanded, let b = store.displayedBurst {
             switch b.kind {
             case .waiting, .error: return MascotRenderer.red
-            case .done: return b.agent.accent
+            case .done, .archived, .restored, .deleted, .stopped, .compacting, .push: return b.agent.accent
             default: return nil
             }
         }
@@ -432,6 +432,9 @@ struct CompactHeaderBar: View {
             // 右耳：主题色迷你律动条（等你确认时切珊瑚红脉动感叹号）+ 实时计时
             if let first = sessions.first {
                 HStack(spacing: 6) {
+                    if store.quietCompletions > 0 {
+                        Circle().fill(Pal.allAccent).frame(width:5,height:5)
+                    }
                     ActivityPulseIndicator(color: first.agent.accent, waiting: first.waiting)
                     if layout.style == .notch && !layout.placement.isCorner && sessions.count > 1 {
                         Text("\(sessions.count)").font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundColor(.white.opacity(0.72))
@@ -452,6 +455,12 @@ struct CompactHeaderBar: View {
                 }
                 .frame(height: barH)
                 .padding(.trailing, isExpanded ? 14 : 12)
+            } else if store.quietCompletions > 0 {
+                HStack(spacing:5) {
+                    Circle().fill(Pal.allAccent).frame(width:6,height:6)
+                    Text(L("\(store.quietCompletions) 件完成","\(store.quietCompletions) done"))
+                        .font(Pal.label(11.5)).foregroundStyle(Pal.ink2)
+                }.frame(height:barH).padding(.trailing,12)
             }
         }
         // 坐在分段开关上时往右挪一点，避开胶囊左端的圆角
@@ -636,7 +645,7 @@ struct BurstView: View {
     @ObservedObject var settings = Settings.shared
     @State private var isHovered = false
 
-    private var canJump: Bool { burst.kind != .hello }
+    private var canJump: Bool { burst.canJump }
 
     var body: some View {
         Button(action: { if canJump { onTap() } }) {
@@ -648,7 +657,14 @@ struct BurstView: View {
 
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        if burst.kind == .done {
+                        if [.archived, .restored, .deleted, .stopped, .compacting, .push].contains(burst.kind) {
+                            let symbol: String = [.archived:"archivebox.fill", .restored:"tray.and.arrow.up.fill",
+                                .deleted:"trash.fill", .stopped:"stop.circle.fill", .compacting:"arrow.down.right.and.arrow.up.left",
+                                .push:"arrow.up.circle.fill"][burst.kind] ?? "circle"
+                            Image(systemName: symbol)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(burst.agent.accent)
+                        } else if burst.kind == .done {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .foregroundColor(MascotRenderer.green)
@@ -891,6 +907,9 @@ struct PeekContainerView: View {
                             Text(t.label)
                                 .font(Pal.label(11.5))
                                 .foregroundStyle(on ? Pal.ink : Pal.ink2)
+                            if t == .tasks && (!store.briefing.isEmpty || !store.collisions.isEmpty) && !settings.privateDisplay {
+                                Circle().fill(Pal.allAccent).frame(width:5,height:5)
+                            }
                             if t == .tasks && !store.visibleSessions.isEmpty {
                                 Text("\(store.visibleSessions.count)")
                                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
@@ -979,6 +998,7 @@ struct PeekContainerView: View {
         .padding(.top, Pal.panelPad)
         .padding(.horizontal, Pal.panelPad)
         .padding(.bottom, hasTasksFooter ? 0 : Pal.panelPad)
+        .onAppear { store.markQuietRead() }
         .onChange(of: model.peek) { _, isPeek in
             if !isPeek && !model.pinned { finishClearAllImmediately() }
         }
@@ -1053,23 +1073,6 @@ struct PeekContainerView: View {
 
 // MARK: - 任务标签页（单张暗色凹槽卡 + 统一 ForEach + 左缩进 64pt 发丝线 + 底部全窗口像素额度页脚）
 
-private enum TaskListItem: Identifiable, Equatable {
-    case active(PalSession, Int)
-    case finished(FinishedCard)
-
-    var id: String {
-        switch self {
-        case .active(let s, _): return s.key
-        case .finished(let c): return c.id
-        }
-    }
-
-    var isFinished: Bool {
-        if case .finished = self { return true }
-        return false
-    }
-}
-
 private func finishedElapsedText(_ t: TimeInterval) -> String {
     let s = max(1, Int(t))
     if s < 60 { return L("\(s) 秒", "\(s)s") }
@@ -1117,11 +1120,7 @@ struct PeekTasksView: View {
     }
 
     var body: some View {
-        let sessions = store.visibleSessions
-        let finished = store.visibleFinished
-        let items: [TaskListItem] =
-            sessions.enumerated().map { .active($0.element, $0.offset) }
-            + finished.map { .finished($0) }
+        let items = model.taskList(store)
         let orderSignature = items.map { "\($0.id):\($0.isFinished ? 1 : 0)" }
         let cardH = IslandModel.taskCardHeight(rows: items.count)
         let canScrollTasks = items.count > IslandModel.maxVisibleTaskRows
@@ -1162,41 +1161,49 @@ struct PeekTasksView: View {
                             )
                         )
                     } else {
-                        ScrollView(.vertical, showsIndicators: false) {
-                            VStack(spacing: 0) {
-                                ForEach(items) { item in
-                                    let isFirstOverall = item.id == items.first?.id
-                                    let isLeaving = leavingKeys.contains(item.id)
-                                    let isHovered = hoveredKey == item.id && !isLeaving
-                                    let isTrashOpen = openingTrashKey == item.id
+                        ScrollViewReader { proxy in
+                            ScrollView(.vertical, showsIndicators: false) {
+                                VStack(spacing: 0) {
+                                    ForEach(items) { item in
+                                        let isFirstOverall = item.id == items.first?.id
+                                        let isLeaving = leavingKeys.contains(item.id)
+                                        let isHovered = hoveredKey == item.id && !isLeaving
+                                        let isTrashOpen = openingTrashKey == item.id
 
-                                    VStack(spacing: 0) {
-                                        if !isFirstOverall {
-                                            PalHairline().padding(.leading, 64)
+                                        VStack(spacing: 0) {
+                                            if !isFirstOverall {
+                                                PalHairline().padding(.leading, 64)
+                                            }
+                                            rowView(
+                                                for: item,
+                                                now: tl.date,
+                                                isHovered: isHovered,
+                                                isTrashOpen: isTrashOpen
+                                            )
                                         }
-                                        rowView(
-                                            for: item,
-                                            now: tl.date,
-                                            isHovered: isHovered,
-                                            isTrashOpen: isTrashOpen
-                                        )
-                                    }
-                                    .opacity(isLeaving ? 0 : 1)
-                                    .offset(x: (isLeaving && !reduceMotion) ? 14 : 0)
-                                    .allowsHitTesting(!isLeaving)
-                                    .transition(rowTransition)
-                                    .onHover { over in
-                                        if over && !isLeaving {
-                                            hoveredKey = item.id
-                                        } else if !over && hoveredKey == item.id {
-                                            hoveredKey = nil
+                                        .opacity(isLeaving ? 0 : 1)
+                                        .offset(x: (isLeaving && !reduceMotion) ? 14 : 0)
+                                        .allowsHitTesting(!isLeaving)
+                                        .transition(rowTransition)
+                                        .onHover { over in
+                                            if over && !isLeaving {
+                                                hoveredKey = item.id
+                                            } else if !over && hoveredKey == item.id {
+                                                hoveredKey = nil
+                                            }
                                         }
                                     }
                                 }
                             }
+                            .scrollDisabled(!canScrollTasks)
+                            .animation(morphAnim, value: orderSignature)
+                            .onChange(of:model.expandedDeliveryID) { _,id in
+                                if let id { DispatchQueue.main.async { proxy.scrollTo(id,anchor:.top) } }
+                            }
+                            .onChange(of:model.briefingExpanded) { _,open in
+                                if open { DispatchQueue.main.async { proxy.scrollTo("away-summary",anchor:.top) } }
+                            }
                         }
-                        .scrollDisabled(!canScrollTasks)
-                        .animation(morphAnim, value: orderSignature)
                     }
                 }
                 .frame(height: cardH, alignment: .top)
@@ -1237,8 +1244,13 @@ struct PeekTasksView: View {
         .onChange(of: leavingKeys) { _, keys in
             if let h = hoveredKey, keys.contains(h) { hoveredKey = nil }
         }
+        .onChange(of:store.visibleFinished.map(\.id)) { _,ids in
+            if let id = model.expandedDeliveryID, !ids.contains(id) { model.expandedDeliveryID = nil }
+        }
         .onDisappear {
             flushPendingSingleRemove()
+            model.expandedDeliveryID = nil
+            model.briefingExpanded = false
         }
     }
 
@@ -1287,8 +1299,14 @@ struct PeekTasksView: View {
                 },
                 onRemove: {
                     triggerSingleRemove(key: card.id, isFinished: true)
-                }
+                },
+                onFiles: {
+                    model.expandedDeliveryID = model.expandedDeliveryID == card.id ? nil : card.id
+                },
+                filesOpen:model.expandedDeliveryID == card.id
             )
+        case .briefing,.result,.conflict,.file:
+            TaskDetailRow(item:item,store:store,model:model)
         }
     }
 
@@ -2095,14 +2113,15 @@ struct IslandUsageView: View {
         let agents: [AgentKind] = selectedAgent.map { [$0] } ?? enabledAgents
         var rows: [AgentQuota] = []
         for a in agents {
+            let local = monitor.visibleQuotas.filter { $0.agent == a }
             let extra = analytics.summary(for: a).extraWindows
-            if !extra.isEmpty {
+            if !extra.isEmpty && local.isEmpty {
                 for w in extra {
                     rows.append(AgentQuota(agent: a, window: w.title, remainingPercent: w.remainingPercent,
                                            resetsAt: w.resetsAt, source: "codexbar", fetchedAt: Date()))
                 }
             } else {
-                rows += monitor.visibleQuotas.filter { $0.agent == a }
+                rows += local
             }
         }
         return rows
@@ -2205,6 +2224,29 @@ struct IslandUsageView: View {
     }
 
     @ViewBuilder
+    private func forecast(_ quota:AgentQuota,narrow:Bool) -> some View {
+        if let risk = QuotaRisk(quota,at:Date()) {
+            HStack(spacing:5) {
+                Image(systemName:"clock.badge.exclamationmark").font(.system(size:10))
+                Text(risk.summary).lineLimit(narrow ? 2 : 1).fixedSize(horizontal:false,vertical:true)
+                if !narrow {
+                    Spacer(minLength:3)
+                    Text(L("近 \(risk.observedMinutes) 分钟均速","\(risk.observedMinutes) min avg"))
+                        .foregroundStyle(Pal.ink3)
+                }
+            }.font(Pal.micro().monospacedDigit()).foregroundStyle(.orange)
+            .help(risk.detail)
+        }
+    }
+
+    private func quotaRow(_ quota:AgentQuota,sprite:Bool) -> some View {
+        VStack(alignment:.leading,spacing:2) {
+            PalCompactQuotaRow(quota:quota,showAgentSprite:sprite,labelWidth:sprite ? 132 : 112)
+            forecast(quota,narrow:false)
+        }
+    }
+
+    @ViewBuilder
     private func quotaSection(quotas: [AgentQuota]) -> some View {
         if quotas.isEmpty {
             HStack {
@@ -2222,15 +2264,17 @@ struct IslandUsageView: View {
                 HStack(spacing: 0) {
                     ForEach(Array(primary.enumerated()), id: \.element.id) { idx, q in
                         if idx > 0 { PalHairline(axis: .vertical) }
-                        PalQuotaColumn(quota: q, accent: agent.accent)
-                            .padding(Pal.cardPad)
+                        VStack(alignment:.leading,spacing:5) {
+                            PalQuotaColumn(quota:q,accent:agent.accent)
+                            forecast(q,narrow:true)
+                        }.padding(Pal.cardPad).frame(maxHeight:.infinity,alignment:.top)
                     }
                 }
                 if !extra.isEmpty {
                     PalHairline()
                     VStack(spacing: 4) {
                         ForEach(extra) { q in
-                            PalCompactQuotaRow(quota: q, showAgentSprite: false, labelWidth: 112)
+                            quotaRow(q,sprite:false)
                         }
                     }
                     .padding(.horizontal, Pal.cardPad)
@@ -2241,7 +2285,7 @@ struct IslandUsageView: View {
             // 「全部」：紧凑行列出各家全部额度窗口，每条进度条用各自服务商的强调色
             VStack(spacing: 6) {
                 ForEach(quotas) { q in
-                    PalCompactQuotaRow(quota: q, showAgentSprite: true, labelWidth: 132)
+                    quotaRow(q,sprite:true)
                 }
             }
             .padding(Pal.cardPad)
@@ -2261,6 +2305,8 @@ struct SessionJumpRow: View {
     let isTrashOpen: Bool
     let onJump: () -> Void
     let onRemove: () -> Void
+    var onFiles: (() -> Void)? = nil
+    var filesOpen = false
     /// 按 ⌘ 点选中了（拖其中一只，选中的一起出去）。
     var isSelected: Bool = false
     /// 已经被拖到屏幕上：小格里只留淡影。
@@ -2285,6 +2331,21 @@ struct SessionJumpRow: View {
         case .active(let s, _, _, _): return s.waiting
         case .finished(let c, _): return c.failed
         }
+    }
+
+    private func taskMetadata(_ session:PalSession) -> String {
+        var pieces = [String]()
+        if session.rootKey != session.key { pieces.append(L("↳ 子任务","↳ Subtask")) }
+        if let branch = session.branch, !branch.isEmpty {
+            if let path = session.projectPath { pieces.append((path as NSString).lastPathComponent) }
+            pieces.append(branch)
+        }
+        let n = max(session.subagents,session.subtaskNames.count)
+        if n > 0 {
+            pieces.append(L("\(n) 个子任务","\(n) subtasks"))
+            pieces += session.subtaskNames.values.sorted()
+        }
+        return pieces.joined(separator:" · ")
     }
 
     private var showJumpButton: Bool {
@@ -2340,11 +2401,12 @@ struct SessionJumpRow: View {
 
                     switch kind {
                     case .active(let session, let activityLabel, let elapsedText, _):
+                        let detail = taskMetadata(session)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(session.title)
                                 .font(Pal.title())
                                 .foregroundStyle(Pal.ink)
-                                .lineLimit(2)
+                                .lineLimit(detail.isEmpty ? 2 : 1)
                                 .help(session.title)
                             if session.waiting, let ask = session.turnAsk, !ask.isEmpty {
                                 HStack(spacing: 5) {
@@ -2363,20 +2425,35 @@ struct SessionJumpRow: View {
                                 HStack(spacing: 5) {
                                     Text(session.agent.displayName)
                                     Text("·").foregroundStyle(Pal.ink3)
-                                    Text(activityLabel)
+                                    if session.planInTask, let plan = session.plan, plan.total > 0 {
+                                        Text("\(plan.doneCount)/\(plan.total)").monospacedDigit()
+                                    }
+                                    Text(session.waiting ? activityLabel : session.stepTitle ?? activityLabel)
                                         .foregroundStyle(session.waiting ? Pal.alert.opacity(0.95) : Pal.ink2)
                                 }
                                 .font(Pal.label())
                                 .foregroundStyle(Pal.ink2)
                                 .lineLimit(1)
                             }
+                            if !detail.isEmpty {
+                                Text(detail).font(Pal.micro()).foregroundStyle(Pal.ink3)
+                                    .lineLimit(1).truncationMode(.middle).help(detail)
+                            }
                         }
 
-                        Spacer(minLength: 6)
+                        Spacer(minLength: 5)
 
-                        Text(elapsedText)
-                            .font(.system(size: 13, weight: .medium).monospacedDigit())
-                            .foregroundStyle(Pal.ink2)
+                        VStack(alignment:.trailing,spacing:4) {
+                            Text(elapsedText)
+                                .font(.system(size: 13, weight: .medium).monospacedDigit())
+                                .foregroundStyle(Pal.ink2)
+                            if let fraction = session.contextFraction {
+                                Text(L("上下文 \(Int(fraction*100))%","Ctx \(Int(fraction*100))%"))
+                                    .font(Pal.micro().monospacedDigit()).fixedSize()
+                                    .foregroundStyle(fraction >= 0.9 ? Color.orange : Pal.ink2)
+                                    .help(L("已使用 \(session.contextUsed ?? 0) / \(session.contextLimit ?? 0) tokens","Used \(session.contextUsed ?? 0) / \(session.contextLimit ?? 0) tokens"))
+                            }
+                        }
 
                     case .finished(let card, let subtitle):
                         VStack(alignment: .leading, spacing: 3) {
@@ -2399,6 +2476,16 @@ struct SessionJumpRow: View {
             }
             .buttonStyle(.plain)
 
+            if case .finished(let card, _) = kind, !card.failed, !card.session.outputs.isEmpty, let onFiles {
+                Button(action:onFiles) {
+                    HStack(spacing:4) {
+                        Image(systemName:filesOpen ? "chevron.up" : "tray.full.fill")
+                        Text(String(card.session.outputs.count))
+                    }.font(Pal.label()).foregroundStyle(Pal.allAccent)
+                    .padding(.horizontal,8).frame(height:26).contentShape(Capsule())
+                }.buttonStyle(.plain).modifier(PalControlGlass(shape:Capsule(),selected:false))
+                .help(L("本轮交付文件","Files from this turn"))
+            }
             if showJumpButton {
                 PalGlassGroup(spacing: 6) {
                     HStack(spacing: 6) {
@@ -2571,7 +2658,7 @@ struct QuickReplyView: View {
                                     }
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(opt.label)
+                                    Text(opt.displayLabel)
                                         .font(Pal.title(12))
                                         .foregroundStyle(Pal.ink)
                                         .lineLimit(1)
@@ -2583,7 +2670,7 @@ struct QuickReplyView: View {
                                     }
                                 }
                                 Spacer(minLength: 4)
-                                if opt.recommended && !isSelected {
+                                if opt.recommended && opt.displayLabel != opt.label && !isSelected {
                                     Text(L("推荐", "Rec."))
                                         .font(Pal.micro())
                                         .foregroundStyle(Pal.ink2)
@@ -2599,6 +2686,7 @@ struct QuickReplyView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .help([opt.label,opt.detail].compactMap { $0 }.joined(separator:" · "))
                         .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: [.command, .option])
                         .onHover { over in hoveredOptionId = over ? opt.id : (hoveredOptionId == opt.id ? nil : hoveredOptionId) }
                     }
@@ -2825,6 +2913,6 @@ struct QuickReplyView: View {
             }
         }
         let summary = parts.joined(separator: " / ")
-        store.submitQuickReply(answer: summary, allow: true, answersMap: answersMap)
+        store.submitQuickReply(answer: summary, allow: true, answersMap: answersMap, id: request.id)
     }
 }

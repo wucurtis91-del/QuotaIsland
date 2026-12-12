@@ -200,6 +200,26 @@ DispatchQueue.global().async {
     check(pa?["patch"] != nil && pa?["command"] == nil, "Codex apply_patch → 当补丁展示")
     check(t.out.isEmpty, "Codex 放行 → 不打印")
 
+    let project = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try! FileManager.default.createDirectory(at:project.appendingPathComponent("outputs"),withIntermediateDirectories:true)
+    let output = project.appendingPathComponent("outputs/handout.pdf")
+    try! Data([37]).write(to:output)
+    let savedPath = output.resolvingSymlinksInPath().path
+    for (app,name,input) in [("claude","Edit",["file_path":"outputs/handout.pdf"]),
+                             ("codex","apply_patch",["input":"*** Begin Patch\n*** Update File: outputs/handout.pdf\n*** End Patch"]),
+                             ("antigravity","write_to_file",["TargetFile":output.path])] {
+        let payload:[String:Any] = ["tool_name":name, "tool_input":input, "cwd":project.path,
+                                    "session_id":"work","contextWindow":["usedTokens":830,"maxTokens":1000]]
+        t = roundTrip([app,"PreToolUse"],payload,reply:nil)
+        let writes = t.event?["writeCandidates"] as? [String:String]
+        check(writes?[savedPath] != nil && t.event?["contextUsed"] as? Int == 830 && t.event?["projectPath"] != nil,
+              "\(app) 文件指纹、工作目录、上下文占用到达应用")
+        t = roundTrip([app,"Stop"],["last_assistant_message":"[Handout](\(output.path))","cwd":project.path],reply:nil)
+        check(t.event?["outputs"] as? [String] == [savedPath] && t.event?["last_assistant_message"] == nil,
+              "\(app) 仅送出明确交付文件，不传最终回复全文")
+    }
+    try? FileManager.default.removeItem(at:project)
+
     // Codex 的 request_user_input（Plan 模式里问你）：PreToolUse 只能拦下，回答写在理由里
     let codexQ: [String: Any] = ["session_id": "rt-codex", "hook_event_name": "PreToolUse", "tool_name": "request_user_input",
                                  "tool_input": ["questions": [["id": "keys", "header": "快捷键", "question": "用哪套快捷键？",
@@ -230,6 +250,22 @@ DispatchQueue.global().async {
         if got { box.lock.lock(); box.events.removeFirst(); box.lock.unlock() }
         check(!got && out.isEmpty, "Codex 提问的普通那组钩子：不报事件、不打印")
     }
+
+    var asyncQ = codexQ
+    asyncQ["tool_name"] = "request_user_input_async"
+    asyncQ["tool_input"] = ["questions":[["title":"选择布局", "options":["A","B","C","D"]], ["title":"备注"]]]
+    t = roundTrip(codexQArgs, asyncQ, reply: ["action":"answer","answers":["选择布局":"D", "备注":"可以"]])
+    let asyncQs = t.event?["questions"] as? [[String:Any]]
+    check(t.event?["expectReply"] as? Bool == true && asyncQs?.count == 2
+          && (asyncQs?.first?["options"] as? [Any])?.count == 4 && t.event?["question"] as? String == "选择布局",
+          "Codex 桌面异步提问 title + 四个字符串选项 + 自填题")
+    let reason = (json(t.out)?["hookSpecificOutput"] as? [String:Any])?["permissionDecisionReason"] as? String
+    check(reason?.contains("D") == true && reason?.contains("可以") == true, "Codex 桌面多题答案回传")
+    t = roundTrip(codexQArgs, asyncQ, reply: ["action":"passthrough"])
+    check(t.out.isEmpty, "Codex 交回桌面时不吞原问题")
+    asyncQ["tool_input"] = ["questions":[["title":"完整性","options":["一","二","三","四","五"]]]]
+    t = roundTrip(codexQArgs, asyncQ, reply: ["action":"answer", "answer":"一"])
+    check(t.event?["expectReply"] as? Bool != true && t.out.isEmpty, "不能完整呈现的选项不截断后代答")
 
     // Antigravity：PreToolUse run_command。它自己的权限设置决定钩子等不等岛上回话（~/.gemini/config/config.json）。
     let agyConfigDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config")
@@ -265,6 +301,15 @@ DispatchQueue.global().async {
     check(json(t.out)?["decision"] as? String == "deny" && (json(t.out)?["reason"] as? String ?? "").contains("换个命令"), "Antigravity 拒绝 → deny + reason")
     t = roundTrip(agyArgs, agyPre, reply: ["action": "passthrough"])
     check(t.out.isEmpty, "Antigravity 放行 → 什么都不打印（交回它自己判断；打印 {} 会被当成拒绝）")
+
+    // A catch-all matcher must never turn a read/edit into command approval.
+    for name in ["read_file", "edit_file", "update_steps", "invoke_subagent", "call_mcp_tool"] {
+        var passive = agyPre
+        passive["toolCall"] = ["name": name, "args": ["command":"git push"]]
+        t = roundTrip(agyArgs, passive, reply: ["action":"passthrough"])
+        check(t.out.isEmpty && t.event?["expectReply"] == nil && t.event?["approval"] == nil &&
+              t.event?["kind"] == nil, "\(name) 只通知，不拦截，不误报推送")
+    }
 
     // 那份设置只管桌面版：命令行（agy）的对话在 ~/.gemini/antigravity-cli/ 下，它自己在终端里问，岛上不等
     let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -304,6 +349,11 @@ DispatchQueue.global().async {
     check(t.out.isEmpty, "Antigravity 提问放行 → 什么都不打印（它自己的提问框出来）")
     t = roundTrip(agyArgs, agyQ, reply: ["action": "answer", "answer": "", "answers": [:]])
     check(t.out.isEmpty, "Antigravity 提问回了空答案 → 什么都不打印")
+    var agyArray = agyQ
+    agyArray["toolCall"] = ["name":"ask_question","args":["questions":[["title":"挑颜色","options":["红","黑"],"isMultiSelect":true]]]]
+    t = roundTrip(agyArgs, agyArray, reply:["action":"answer","answers":["挑颜色":["红","黑"]]])
+    check((t.event?["questions"] as? [[String:Any]])?.first?["multiSelect"] as? Bool == true
+        && (json(t.out)?["reason"] as? String)?.contains("红、黑") == true, "Antigravity 数组题和多选回传")
     // Turbo 下提问照样等岛上回答（提问和权限设置无关）
     agySettings("AGENT_PERMISSION_PRESET_TURBO", "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER")
     t = roundTrip(agyArgs, agyQ, reply: ["action": "skip"])
@@ -346,6 +396,23 @@ DispatchQueue.global().async {
     pushPre["toolCall"] = ["id": "4", "name": "run_command", "args": ["CommandLine": "cd x && git -C y push origin main"]]
     t = roundTrip(agyArgs, pushPre, reply: ["action": "passthrough"])
     check(t.event?["kind"] as? String == "push", "cd x && git -C y push → 算 push")
+
+    for (input, kind) in [
+        (["cmd": "git push origin main"] as [String: Any], "push"),
+        (["command": ["bash","-lc","git -C 'My project' commit -m ok"]], "commit"),
+        (["cmd": "git commit -m m && git push"], "push"),
+        (["cmd": "rg 'foo; git push' source"], ""),
+        (["cmd": "cat <<'END'\ngit push origin main\nEND"], ""),
+        (["cmd": "git push --dry-run"], ""),
+        (["cmd": "git pushy"], ""),
+        (["cmd": "git config --get user.name"], "")
+    ] {
+        let event: [String: Any] = ["hook_event_name": "PreToolUse", "session_id":"rt-codex", "turn_id":"turn-A",
+                                    "tool_name": "exec_command", "tool_input": input]
+        t = roundTrip(["codex"], event, reply: nil)
+        check((t.event?["kind"] as? String ?? "") == kind, "Codex 正确识别 \(input)")
+        check(t.event?["turnID"] as? String == "turn-A", "保留回合编号以合并补充事件")
+    }
 
     // 钩子被它那家 AI 取消（进程没了）：App 马上知道，之后的回话送不到
     let r = startHook(claudeArgs, claudePR)

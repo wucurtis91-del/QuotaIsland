@@ -641,7 +641,7 @@ struct InteractTabView: View {
                     )
                     toggleRow(
                         L("跨桌面 Grill / 审批自动弹出小窗", "Cross-Space Quick Reply Popup"),
-                        sub: L("你在其他桌面时，后台需要你回答或批准就直接就地弹小窗回复", "Pops up an inline reply card whenever an agent asks a question or permission"),
+                        sub: L("可在岛上回答 Codex、Antigravity 的提问。Claude 和审批请求在切走后提醒。关闭卡片可回原应用处理。", "Answer Codex and Antigravity questions here. Claude and approval prompts appear when away. Close a card to reply in the app."),
                         isOn: $settings.autoQuickReply
                     )
                     toggleRow(

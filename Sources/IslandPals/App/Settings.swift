@@ -79,10 +79,34 @@ enum StageEscapeMode: String, CaseIterable {
     }
 }
 
+enum IslandFocus: String, CaseIterable {
+    case normal, quiet, presentation
+    var label: String {
+        switch self {
+        case .normal: return L("正常提醒","Normal")
+        case .quiet: return L("安静模式","Quiet")
+        case .presentation: return L("演示隐私","Presentation")
+        }
+    }
+}
+
 /// 用户设置，存在 UserDefaults（com.keao.islandpals）。
 final class Settings: ObservableObject {
     static let shared = Settings()
-    private let d = UserDefaults.standard
+    private let d: UserDefaults
+    @Published private(set) var focus: IslandFocus
+    @Published private(set) var focusUntil: Date?
+    var privateDisplay: Bool { focus == .presentation }
+    func setFocus(_ mode:IslandFocus,minutes:Int? = nil,now:Date = Date()) {
+        let until = mode == .normal ? nil : minutes.map { now.addingTimeInterval(Double($0)*60) }
+        d.set(mode.rawValue, forKey:"islandFocus")
+        d.set(until,forKey:"islandFocusUntil")
+        focusUntil = until
+        focus = mode
+    }
+    func expireFocus(at now: Date) {
+        if let end = focusUntil, now >= end { setFocus(.normal) }
+    }
 
     @Published var language: AppLanguage { didSet { d.set(language.rawValue, forKey: "language") } }
     @Published var style: StylePreference { didSet { d.set(style.rawValue, forKey: "style") } }
@@ -122,7 +146,10 @@ final class Settings: ObservableObject {
     /// 鼠标互动（岛内摸一摸 / 连点彩蛋，以及岛外拎起甩出）。
     @Published var mouseInteractionEnabled: Bool { didSet { d.set(mouseInteractionEnabled, forKey: "mouseInteractionEnabled") } }
 
-    private init() {
+    init(defaults: UserDefaults = .standard) {
+        d = defaults
+        focus = IslandFocus(rawValue:defaults.string(forKey:"islandFocus") ?? "") ?? .normal
+        focusUntil = defaults.object(forKey:"islandFocusUntil") as? Date
         language = AppLanguage(rawValue: d.string(forKey: "language") ?? "") ?? .auto
         style = StylePreference(rawValue: d.string(forKey: "style") ?? "") ?? .auto
         placement = IslandPlacement(rawValue: d.string(forKey: "placement") ?? "") ?? .topCenter

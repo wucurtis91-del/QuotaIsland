@@ -74,7 +74,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     private static let hoverMinTravel: CGFloat = 4
 
     private var ourIslandActive: Bool {
-        !store.visibleSessions.isEmpty || store.displayedBurst != nil || store.pendingRequest != nil
+        !store.visibleSessions.isEmpty || store.quietCompletions > 0 || store.displayedBurst != nil || store.pendingRequest != nil
     }
     private var shouldShowPanel: Bool { ourIslandActive || model.peek || model.pinned || store.jumpNotice != nil }
     /// 只有弹窗可交互 AND 鼠标此刻真的落在可见卡片矩形内时，才关闭鼠标穿透；
@@ -247,6 +247,9 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             }
         }.store(in: &bag)
 
+        store.$quietCompletions.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.reposition() }
+        }.store(in:&bag)
         store.$sessions
             .combineLatest(
                 store.$workConsentCard.combineLatest(store.$burst).map { $0 ?? $1 },
@@ -293,6 +296,12 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
 
         model.$usageContentHeight.dropFirst()
             .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateMousePassthrough() }
+            }.store(in: &bag)
+
+        Publishers.Merge4(model.$expandedDeliveryID.map { _ in () }, model.$briefingExpanded.map { _ in () },
+                          store.$briefing.map { _ in () }, store.$collisions.map { _ in () })
+            .dropFirst(4).sink { [weak self] _ in
                 DispatchQueue.main.async { self?.updateMousePassthrough() }
             }.store(in: &bag)
 

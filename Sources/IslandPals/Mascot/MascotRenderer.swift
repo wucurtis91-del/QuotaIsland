@@ -454,6 +454,12 @@ enum MascotRenderer {
             P.polyline([CGPoint(x: cx - 5, y: cy), CGPoint(x: cx - 1, y: cy + 4), CGPoint(x: cx + 6, y: cy - 5)], .white, 2.6)
             confetti(P, origin: CGPoint(x: bx + mw / 2, y: by - mh), t: bt)
 
+        case .restored, .deleted, .stopped:
+            // Minimal fallback if a resource pack is missing or invalid.
+            let progress = CGFloat(min(1, bt / 1.5))
+            mascot(P, a, x: bx, baseY: by - 6 * sin(progress * .pi), px: p, t: t, seed: 0, walking: false)
+            let mark = b.kind == .restored ? "↩" : b.kind == .deleted ? "×" : "■"
+            P.text(mark, bx + mw + 20, by - 12 - progress * 15, size: 22, color: b.kind == .restored ? mint : red)
         case .archived:
             let cabX = size.width - 40, cabY = by - 44
             let k = CGFloat(min(1, bt / 1.4))

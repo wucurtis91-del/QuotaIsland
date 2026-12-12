@@ -74,7 +74,6 @@ acknowledge(2)
 precondition(state.turns.isEmpty && state.drainCompletions().map(\.key) == [thread])
 acknowledge(4)
 precondition(state.turns.count == 1 && state.turns[thread]?.started != began)
-print("Work turn checks passed")
 
 let args = Array(CommandLine.arguments.dropFirst())
 if args.first == "--live" {
@@ -102,3 +101,16 @@ if args.first == "--live" {
     }
     print("Replay peak: \(peak), confirmed completions: \(completed), active at end: \(replay.turns.count)")
 }
+
+// Only a successful response for the named conversation counts as a user action.
+var lifecycle = CodexWorkTurns()
+for (method,kind) in [("thread/archive","SessionArchived"),("thread/unarchive","SessionRestored"),
+                      ("thread/delete","SessionDeleted"),("thread/compact/start","PreCompact"),("turn/interrupt","Interrupt")] {
+    let line = sample + "[AppServerConnection] response_routed conversationId=\(thread) method=\(method) errorCode="
+    lifecycle.consume((line + "failure")[...],since:.distantPast)
+    precondition(lifecycle.drainNotices().isEmpty)
+    lifecycle.consume((line + "null")[...],since:.distantPast)
+    let notices = lifecycle.drainNotices()
+    precondition(notices.count == 1 && notices[0].event == kind && notices[0].session == thread)
+}
+print("Work turn checks passed")

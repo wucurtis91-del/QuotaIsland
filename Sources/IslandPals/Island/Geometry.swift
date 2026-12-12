@@ -4,7 +4,22 @@ import SwiftUI
 enum IslandStyle: Equatable { case notch, island }
 enum PeekTab: String, CaseIterable, Equatable {
     case tasks, usage
-    var label: String { self == .tasks ? L("任务", "Tasks") : L("用量", "Usage") }
+    var label: String {
+        switch self {
+        case .tasks: return L("任务","Tasks")
+        case .usage: return L("用量","Usage")
+        }
+    }
+}
+
+extension IslandMoment {
+    var destination: PeekTab? {
+        switch self {
+        case .quota: return .usage
+        case .briefing,.collision,.ensemble,.context: return .tasks
+        case .safeMode: return nil
+        }
+    }
 }
 
 extension IslandPlacement {
@@ -300,6 +315,8 @@ final class IslandModel: ObservableObject {
     @Published var peek = false
     @Published var pinned = false
     @Published var peekTab: PeekTab = .tasks
+    @Published var expandedDeliveryID: String?
+    @Published var briefingExpanded = false
     @Published var presented = false
     @Published var systemActivity: CGRect?
     @Published var systemFirst = false
@@ -434,7 +451,7 @@ final class IslandModel: ObservableObject {
 
     func layout(store: SessionStore, monitor: MonitorHub) -> IslandLayout {
         let n = store.visibleSessions.count
-        let taskRows = n + store.visibleFinished.count
+        let taskRows = taskRowCount(store)
         let footerCols: [QuotaFooterColumn] = (presented && peekTab == .tasks && settings.showPeekQuotaBar)
             ? footerColumns(for: monitor)
             : []
@@ -456,7 +473,7 @@ final class IslandModel: ObservableObject {
         return IslandLayout.compute(
             geo: geo,
             settings: settings,
-            sessions: n,
+            sessions: max(n,store.quietCompletions > 0 ? 1 : 0),
             hasBurst: store.displayedBurst != nil,
             peek: peek || pinned,
             peekHeight: ps.height,
@@ -475,7 +492,7 @@ final class IslandModel: ObservableObject {
             : []
         let ps = IslandModel.peekSize(
             tab: peekTab,
-            taskRows: store.visibleSessions.count + store.visibleFinished.count,
+            taskRows: taskRowCount(store),
             showQuotaBar: settings.showPeekQuotaBar,
             footerColumns: footerCols,
             usageContentHeight: usageContentHeight
