@@ -20,7 +20,7 @@ struct StageMascotBox: Equatable {
 }
 
 /// 岛向出走导演暴露的最小宿主协议：所有坐标都由岛实测回报，不按版式常量猜测。
-protocol IslandMascotHost: AnyObject {
+protocol IslandMascotHost: OutingSignalSource {
     /// 岛隐藏、展开或做大动画时返回 nil → 本次不出走。
     func mascotBox(for agent: AgentKind) -> StageMascotBox?
     /// 按规则选出本次出走候选：正在干活的优先，都闲着随机；无可见角色返回 nil。
@@ -179,6 +179,30 @@ final class EscapeDirector {
     }
 
     /// 岛状态回到收起态时可由宿主通知，尝试消费未过期的事件触发。
+    /// 正在岛外的那一家（自动出岛一次只有一只）。
+    var outsideAgent: AgentKind? { active?.agent }
+
+    /// 它在外面时它那家推送了：不把它叫回来，由它在原地演小火箭；巡逻途中站在平台上才演，不然就算了。
+    func perform(_ b: Burst) {
+        guard b.kind == .push, let cur = active, cur.agent == b.agent else { return }
+        let now = CACurrentMediaTime()
+        switch cur.phase {
+        case .live(var behavior, let enteredAt, let minStay, let maxStay, let starsOn):
+            outingLog.notice("push outside \(cur.agent.rawValue, privacy: .public)")
+            behavior.perform("burst.push", now: now)
+            cur.phase = .live(behavior: behavior, enteredAt: enteredAt, minStay: minStay, maxStay: maxStay, starsOn: starsOn)
+        case .script(let start, _, _):
+            let pos = cur.lastRenderedFrame.pos
+            guard standingLedge(cur: cur, at: pos) != nil else { return }
+            let remaining = cur.timeline.duration - (now - start)
+            enterLiveMode(cur: cur, at: pos, cell: max(2.5, cur.lastRenderedFrame.cell), now: now, minStay: 8,
+                          stayOverride: remaining.isFinite ? max(6, remaining) : .infinity)
+            perform(b)
+        default:
+            break
+        }
+    }
+
     func islandBecameCompact() {
         tryConsumePendingCelebration()
     }
@@ -547,6 +571,9 @@ final class EscapeDirector {
             }
         }
         guard let preBox = host.mascotBox(for: agent), preBox.displayID == expectedDisplayID else { return }
+        // S2 额度见底：不自己出岛（演示照出）；累了走得慢
+        let energy = host.outingSignals(for: agent, key: nil).energy
+        if !isDemo, energy == .empty { return }
 
         // 1. 先在岛上冻结姿势，等下一轮绘制周期让岛稳定在 stand 姿势再读精确矩形
         host.freezeMascot(agent, frozen: true)
@@ -597,6 +624,7 @@ final class EscapeDirector {
             opts.islandCell = box.cell
             opts.stageCell = 3.0
             opts.staySeconds = Settings.shared.outingStayLimit ?? 0
+            if energy == .tired { opts.walkSpeed *= 0.6 }
             let timeline: Timeline = (tier == .perimeter)
                 ? EscapeScript.perimeter(agent: agent, start: islandFeet, world: world, options: opts)
                 : EscapeScript.fullScreen(agent: agent, start: islandFeet, world: world, options: opts)
@@ -707,6 +735,10 @@ final class EscapeDirector {
     private func stepFrame(now: CFTimeInterval, dt: CFTimeInterval) {
         guard let cur = active else { return }
         let interactive = Settings.shared.mouseInteractionEnabled
+        if now >= cur.nextSignals {
+            cur.nextSignals = now + 0.25
+            cur.signals = host?.outingSignals(for: cur.agent, key: nil) ?? OutingSignals()
+        }
 
         switch cur.phase {
         case .handoffOut(let stageFrame):
@@ -776,13 +808,17 @@ final class EscapeDirector {
             }
 
             let isHandoffHold = (sample.motion == .frozenStand && !sample.outlined)
+            // 指针擦着它过去：淡下去让你看清后面；停在它身上不淡
+            let near = PointerSense.distance(from: ptr.p, to: cur.actor.rect)
+            let brushing = interactive && sample.outlined && near < 28 && cur.scriptSense.speed > 40 && ptr.buttons == 0
+            cur.scriptDim += ((brushing ? 1 : 0) - cur.scriptDim) * CGFloat(min(1, dt * 10))
             let frame = PalFrame(
                 pos: sample.pos,
                 cell: sample.cell,
                 sx: sample.sx,
                 sy: sample.sy,
                 look: PalLook(agent: cur.agent, content: content, flipX: sample.flipX, outlined: sample.outlined),
-                rotation: 0, pivotTop: false, opacity: sample.opacity, snapCell: !isHandoffHold
+                rotation: 0, pivotTop: false, opacity: sample.opacity * (1 - 0.6 * cur.scriptDim), snapCell: !isHandoffHold
             )
             cur.actor.apply(frame, space: cur.space)
             cur.lastRenderedFrame = frame
@@ -793,10 +829,26 @@ final class EscapeDirector {
                 return
             }
 
-            // 出离岛后允许指针靠近时接管点击 / 拎起
-            let allowHit = interactive && t >= 0.25 && sample.outlined
-            let dist = PointerSense.distance(from: ptr.p, to: cur.actor.rect)
-            cur.hit.apply(cur.gate.decide(now: now, pal: cur.actor.rect, pointerDistance: dist, held: false, interactive: allowHit))
+            // 巡逻途中它那家有事（开工、后台在跑、计划走一步、刚重置）：站在平台上时停下转成自由活动，就地演
+            let moments = cur.scriptMind.update(cur.signals, now: now)
+            let wants = cur.scriptMind.shownWork != nil || cur.signals.background
+                || moments.contains { if case .planStep = $0 { return true }; return $0 == .refreshed }
+            if wants, t >= 0.25, sample.outlined, standingLedge(cur: cur, at: sample.pos) != nil {
+                outingLog.notice("script→live \(cur.agent.rawValue, privacy: .public) work=\(String(describing: cur.scriptMind.shownWork), privacy: .public) bg=\(cur.signals.background) moments=\(moments.count)")
+                let remaining = cur.timeline.duration - t
+                enterLiveMode(cur: cur, at: sample.pos, cell: max(2.5, sample.cell), now: now, minStay: 8,
+                              stayOverride: remaining.isFinite ? max(6, remaining) : .infinity, moments: moments)
+                return
+            }
+
+            // 巡逻途中不放命中小窗，点击全部落到下面的 App（「你不主动碰，它就不挡你」）。
+            // 指针自己移到它身上停一下：它停下转成自由活动，在那里停稳半秒才接点击。
+            cur.hit.hide()
+            if interactive, t >= 0.25, sample.outlined,
+               cur.scriptClaim.feed(ptr, distance: PointerSense.distance(from: ptr.p, to: cur.actor.rect)) {
+                enterLiveMode(cur: cur, at: sample.pos, cell: max(2.5, sample.cell), now: now, minStay: 4.5, pointerInside: true)
+                return
+            }
 
             if t >= cur.timeline.duration {
                 beginHoming(cur: cur, from: sample.pos, fromCell: sample.cell, now: now)
@@ -821,8 +873,14 @@ final class EscapeDirector {
             // 脚下的窗口是被系统挪走的（点桌面让窗口让开等）：不跟，马上重扫，从原地掉下去
             if cur.ride.consumeLeftBehind() { cur.nextWorldScan = 0 }
             let wasHeld = behavior.isHeld
+            let modeBefore = behavior.modeName
+            behavior.feed(signals: cur.signals, now: now)
             let (frame, events) = behavior.tick(now: now, dt: CGFloat(dt), pointer: ptr,
                                                 world: cur.phys, island: cur.islandFeet, interactive: interactive)
+            cur.fx.sync(behavior.props)
+            if behavior.modeName != modeBefore {
+                outingLog.info("act \(cur.agent.rawValue, privacy: .public) \(modeBefore, privacy: .public) → \(behavior.modeName, privacy: .public) energy=\(String(describing: cur.signals.energy), privacy: .public)")
+            }
             for e in events {
                 switch e {
                 case .fx(let kind, let at):
@@ -840,7 +898,7 @@ final class EscapeDirector {
             cur.lastRenderedFrame = frame
             if starsOn { cur.fx.setStars(above: behavior.rect) }
             cur.hit.apply(cur.gate.decide(now: now, pal: behavior.rect, pointerDistance: behavior.sense.distance,
-                                          held: behavior.isHeld, interactive: interactive))
+                                          held: behavior.isHeld, interactive: interactive && behavior.acceptsClicks))
 
             // 拎着它在岛跟前松手 = 送它回岛（「不限时」时这是叫它回去的办法）
             if wasHeld, !behavior.isHeld, Self.releasedAtIsland(ptr.p, islandFeet: cur.islandFeet) {
@@ -853,7 +911,7 @@ final class EscapeDirector {
 
             let elapsed = now - enteredAt
             let idleAfterInteract = now - behavior.lastInteractionTime
-            let shouldReturn = (elapsed >= minStay && idleAfterInteract >= 3.5 && behavior.canGoHome)
+            let shouldReturn = (elapsed >= minStay && idleAfterInteract >= 3.5 && behavior.canGoHome && !behavior.pointerOnIt)
                 || (elapsed >= maxStay && !behavior.isHeld && (!behavior.isAirborne || elapsed >= maxStay + 5.0))
             if shouldReturn {
                 cur.fx.setStars(above: nil)
@@ -947,12 +1005,30 @@ final class EscapeDirector {
         }
     }
 
-    private func enterLiveMode(cur: ActiveOuting, at pos: CGPoint, cell: CGFloat, now: Double, minStay: Double) {
+    private func standingLedge(cur: ActiveOuting, at pos: CGPoint) -> Ledge? {
+        let hw = PalFrame.bodySize(agent: cur.agent, cell: 3).width / 2
+        return cur.phys.ledges.first { abs($0.y - pos.y) <= 4 && pos.x >= $0.x0 - hw && pos.x <= $0.x1 + hw }
+    }
+
+    /// `stayOverride`：从脚本巡逻途中切过来时还剩多久（不把停留时间从头再算一遍）。
+    /// `moments`：触发切换的那几下，交给自由活动接着演。
+    private func enterLiveMode(cur: ActiveOuting, at pos: CGPoint, cell: CGFloat, now: Double, minStay: Double,
+                               pointerInside: Bool = false, stayOverride: Double? = nil, moments: [OutingMoment] = []) {
         let cfg = PalBehavior.Config(agent: cur.agent, cell: cell)
         let nearest = cur.phys.ledges.first { abs($0.y - pos.y) <= 4 && pos.x >= $0.x0 - cfg.physics.halfWidth && pos.x <= $0.x1 + cfg.physics.halfWidth }
         let body: PalBody = nearest.map { PalBody.standing(on: $0, x: pos.x) }
             ?? PalBody(pos: pos, vel: .zero, grounded: false, ledge: nil, bounces: 0)
-        let behavior = PalBehavior(body: body, now: now, config: cfg)
+        var behavior = PalBehavior(body: body, now: now, config: cfg)
+        if pointerInside { behavior.markPointerEntered() }
+        behavior.feed(signals: cur.signals, now: now)
+        for m in moments where m != .backgroundOn && m != .backgroundOff {
+            if case .work = m { continue }
+            behavior.queue(m)
+        }
+        if let left = stayOverride, Settings.shared.outingStayLimit != nil {
+            cur.phase = .live(behavior: behavior, enteredAt: now, minStay: left, maxStay: left + 5, starsOn: false)
+            return
+        }
         let stay = Settings.shared.outingStayLimit ?? 0
         cur.phase = .live(behavior: behavior, enteredAt: now, minStay: stay > 0 ? stay : minStay,
                           maxStay: stay > 0 ? stay + 5 : 42, starsOn: false)
@@ -961,6 +1037,7 @@ final class EscapeDirector {
     private func beginHoming(cur: ActiveOuting, from: CGPoint, fromCell: CGFloat, now: Double) {
         outingLog.notice("homing \(cur.agent.rawValue, privacy: .public)")
         cur.hit.hide()
+        cur.fx.sync([])
         // 重新向岛读当前位置（岛可能已移动）
         guard let freshBox = host?.mascotBox(for: cur.agent),
               freshBox.displayID == cur.space.displayID else {
@@ -1055,6 +1132,14 @@ private final class ActiveOuting {
     let hit: HitWindowController
     var gate = HitGate()
     var scriptSense = PointerSense()
+    /// 脚本里巡逻时：指针自己移到它身上停一下（0.15 秒），它就停下转成自由活动，再按自由活动的规矩认领。
+    var scriptClaim = HoverClaim(dwell: 0.15, jitter: 8)
+    /// 脚本里指针擦着它过去时淡一点（0…1）。
+    var scriptDim: CGFloat = 0
+    /// 它那家的数据（每 0.25 秒问一次岛）；脚本巡逻途中也看着，有事就停下转成自由活动来演。
+    var signals = OutingSignals()
+    var nextSignals: Double = 0
+    var scriptMind = OutingMind()
     var world: World
     var phys: PhysicsWorld
     var islandFeet: CGPoint

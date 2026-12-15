@@ -41,6 +41,8 @@ final class MascotDirector {
     private struct PendingRequest {
         let variants: Variants
         let requestedAt: Double?
+        /// 指定轮到第几个变体（连击反应轮着演）；nil 时照旧按播放次数轮换
+        var rotate: Int? = nil
     }
     private var detachedAgents: Set<AgentKind> = []
     private var frozenAgents: Set<AgentKind> = []
@@ -125,7 +127,7 @@ final class MascotDirector {
            pending.requestedAt.map({ nowT - $0 <= 5.0 }) ?? true {
             st.playCount += 1
             let cid = PackMath.pick(pending.variants, in: pack, roomL: roomL, roomR: roomR,
-                                    allowed: Self.compactAllowed, rotate: i + st.playCount)
+                                    allowed: Self.compactAllowed, rotate: pending.rotate ?? (i + st.playCount))
             st.requestCursor = ClipCursor(clip: cid, start: nowT, tempo: 1.0, path: 0)
         }
         if st.requestCursor.clip >= 0 {
@@ -459,9 +461,9 @@ final class MascotDirector {
 
     // MARK: - 留给包 05 的接口
 
-    func request(_ a: AgentKind, path: String) -> Bool {
+    func request(_ a: AgentKind, path: String, rotate: Int? = nil) -> Bool {
         guard let pack = MascotPacks.pack(a), let v = pack.variants(path: path) else { return false }
-        pendingRequests[a] = PendingRequest(variants: v, requestedAt: nil)
+        pendingRequests[a] = PendingRequest(variants: v, requestedAt: nil, rotate: rotate)
         return true
     }
 

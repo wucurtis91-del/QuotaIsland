@@ -20,7 +20,13 @@ enum ActiveSpace {
 }
 
 /// 岛这边给「拖出来的吉祥物」用的口子。坐标都是 AppKit 全局坐标。
-protocol DragOutHost: AnyObject {
+/// 岛外那只「知道」的事从哪来（OutingSignals.swift）。两个导演共用。
+/// 点岛外那只不跳到会话（用户 12-15 明确不要），点它只是摸它。
+protocol OutingSignalSource: AnyObject {
+    func outingSignals(for agent: AgentKind, key: String?) -> OutingSignals
+}
+
+protocol DragOutHost: OutingSignalSource {
     /// 回家的位置：面板开着就是任务行里那个小格，收起时是岛上它自己（没画出来就是岛上随便一只）的位置；
     /// 现在回不去（岛藏起来了、正在弹审批卡）返回 nil，过一会儿再问。
     func dragOutHome(for key: String, agent: AgentKind) -> StageMascotBox?
@@ -92,6 +98,18 @@ final class DragOutDirector {
     private var bag = Set<AnyCancellable>()
 
     var isActive: Bool { !pals.isEmpty }
+    func hasPal(agent: AgentKind) -> Bool { pals.contains { $0.agent == agent } }
+    private var nextSignals: Double = 0
+
+    /// 它在外面时它那家推送了：不在岛上弹，由它在原地演小火箭（分镜 v2 S4 / 先打底）。
+    func perform(_ b: Burst) {
+        guard b.kind == .push else { return }
+        let pal = pals.first { $0.key == b.sourceSession?.key } ?? pals.first { $0.agent == b.agent }
+        guard let pal, case .live(var beh) = pal.phase else { return }
+        dragLog.notice("push outside \(pal.agent.rawValue, privacy: .public)")
+        beh.perform("burst.push", now: CACurrentMediaTime())
+        pal.phase = .live(beh)
+    }
     var outKeys: [String] { pals.map(\.key) }
     /// 有一只正被鼠标拎在手上（刚从岛上 / 任务行拎出来，或者在屏幕上又被抓起来）：岛这边据此在靠近时展开面板。
     var isCarrying: Bool {
@@ -289,7 +307,8 @@ final class DragOutDirector {
         pal.actor.layer.removeFromSuperlayer()
     }
 
-    // 锁屏、显示器睡了、屏保：画面不再刷新，全部收回去
+    // 锁屏、显示器睡了、屏保，以及和自动出岛同一套「先回岛」的情况（全屏、录屏、镜像、减弱动态效果）：全部收回去。
+    // 摄像头、麦克风、低电量不算：这几只是你自己拖出来的，开着会也是你决定的。
     private func startChecks() {
         guard checkTimer == nil else { return }
         let t = DispatchSource.makeTimerSource(queue: .main)
@@ -299,6 +318,10 @@ final class DragOutDirector {
         checkTimer = t
     }
 
+    /// 分镜 v2 规矩 7：拖出来的也守全部礼仪（全屏、共享屏幕、开会、减弱动态效果、锁屏、旁边打字）。
+    /// 只有低电量不算：那只是省电，不会挡到你。
+    static let userChoiceBlockers: Set<String> = ["power.lowPower"]
+
     private func stopChecks() {
         checkTimer?.cancel()
         checkTimer = nil
@@ -307,12 +330,26 @@ final class DragOutDirector {
     private func runCheck() {
         guard let stage else { return stopChecks() }
         let displayID = stage.space.displayID
+        let presentation = NSApp.currentSystemPresentationOptions
+        let reduceMotion = Etiquette.reduceMotion
+        let pointer = stage.space.fromAppKit(NSEvent.mouseLocation)
+        let rects = pals.map { ($0.key, $0.actor.rect) }
         checkQueue.async { [weak self] in
-            let stop = Etiquette.isAsleep(displayID) || Etiquette.screenLocked() || Etiquette.screenSaverRunning()
-            guard stop else { return }
+            let blockers = Etiquette.quickBlockers(displayID: displayID, presentation: presentation, reduceMotionFlag: reduceMotion)
+                .filter { !Self.userChoiceBlockers.contains($0) }
+            // 在它旁边打字：那一只回岛（和自动出岛同一条线：2.5 秒内按过键、指针离它 200pt 内）
+            let typing = Etiquette.secondsSinceInput(.keyDown) < 2.5
+            let near = typing ? rects.filter { !$0.1.isNull && PointerSense.distance(from: pointer, to: $0.1) < 200 }.map(\.0) : []
+            guard !blockers.isEmpty || !near.isEmpty else { return }
             DispatchQueue.main.async {
                 guard let self, self.stage === stage else { return }
-                self.abortAll("display asleep / locked / screensaver")
+                if !blockers.isEmpty { return self.abortAll(blockers.joined(separator: ",")) }
+                let now = CACurrentMediaTime()
+                for pal in self.pals where near.contains(pal.key) {
+                    guard case .live(let beh) = pal.phase, !beh.isHeld, beh.canGoHome else { continue }
+                    dragLog.notice("typing near \(pal.agent.rawValue, privacy: .public): go home")
+                    self.goHome(pal, beh: beh, now: now, space: stage.space, force: true)
+                }
             }
         }
     }
@@ -365,12 +402,21 @@ final class DragOutDirector {
         }
         let ptr = PointerProbe.sample(space: space, now: now)
         let interactive = Settings.shared.mouseInteractionEnabled
+        if now >= nextSignals {
+            nextSignals = now + 0.25
+            for pal in pals { pal.signals = host?.outingSignals(for: pal.agent, key: pal.key) ?? OutingSignals() }
+        }
         let members = pals.compactMap { pal -> MascotEnsemble.Member? in
             guard pal.releasedAt != nil, case .live(let b) = pal.phase, b.availableForPlay,
                   let ledge = b.standingLedge else { return nil }
             return .init(key: pal.key, agent: pal.agent, feet: b.body.pos, size: b.bodySize, ledge: ledge)
         }
-        let cues = ensemble.update(members, pointer: ptr, enabled: interactive)
+        // 指针划过一排挥手、停在一排上面叠罗汉：要你最近跟其中一只玩过
+        let anyEngaged = pals.contains { pal in
+            if case .live(let b) = pal.phase { return b.isEngaged(at: now) }
+            return false
+        }
+        let cues = ensemble.update(members, pointer: ptr, enabled: interactive, pointerGestures: anyEngaged)
         for pal in pals {
             step(pal, cue: cues[pal.key], now: now, dt: dt, ptr: ptr, interactive: interactive, space: space)
         }
@@ -383,6 +429,7 @@ final class DragOutDirector {
     }
 
     private func step(_ pal: FreePal, cue: MascotCue?, now: Double, dt: Double, ptr: PointerSample, interactive: Bool, space: StageSpace) {
+        if case .live = pal.phase {} else { pal.fx.sync([]) }
         switch pal.phase {
         case .live(var beh):
             // 脚下的窗口被拖动：人和平台一起平移
@@ -413,9 +460,15 @@ final class DragOutDirector {
             let stepWorld = now < pal.ignoreWindowsUntil
                 ? PhysicsWorld(size: phys.size, ledges: phys.ledges.filter { !$0.isWindowTop }, ceiling: ceiling)
                 : phys
+            let modeBefore = beh.modeName
+            beh.feed(signals: pal.signals, now: now)
             let (raw, events) = beh.tick(now: now, dt: CGFloat(dt), pointer: ptr, world: stepWorld,
                                          island: island, interactive: interactive || wasHeld, ensembleCue: cue,
                                          allowSoloReach: !ensemble.groupGestureMembers.contains(pal.key))
+            pal.fx.sync(beh.props)
+            if beh.modeName != modeBefore {
+                dragLog.info("act \(pal.agent.rawValue, privacy: .public) \(modeBefore, privacy: .public) → \(beh.modeName, privacy: .public) energy=\(String(describing: pal.signals.energy), privacy: .public) work=\(String(describing: pal.signals.work), privacy: .public)")
+            }
             var exitedTop = false
             for e in events {
                 switch e {
@@ -448,7 +501,7 @@ final class DragOutDirector {
             // 从面板里拎着走的这一段，鼠标一直归面板，不放命中小窗
             let carriedFromPanel = beh.isHeld && pal.releasedAt == nil
             pal.hit.apply(pal.gate.decide(now: now, pal: beh.rect, pointerDistance: beh.sense.distance,
-                                          held: beh.isHeld, interactive: interactive && !carriedFromPanel))
+                                          held: beh.isHeld, interactive: interactive && !carriedFromPanel && beh.acceptsClicks))
 
             // 松手：落在岛上或展开着的面板上 = 放回去，直接顺滑地落回自己的位子
             if beh.isHeld { pal.releasePending = false }
@@ -501,7 +554,7 @@ final class DragOutDirector {
             let customStay = Settings.shared.outingStayLimit ?? 0
             let idleLimit = customStay > 0 ? customStay : Self.idleReturnSeconds
             let tooLong = customStay > 0 ? idle >= customStay + 5 : now - pal.bornAt >= Self.maxStaySeconds
-            guard !alive || tooLong || idle >= idleLimit else { return }
+            guard !alive || tooLong || (idle >= idleLimit && !beh.pointerOnIt) else { return }
             guard beh.canGoHome || (tooLong && !beh.isAirborne) else { return }
             if !alive {
                 startFading(pal, now: now)
@@ -668,6 +721,7 @@ private final class FreePal {
     var phase: Phase
     var ride = WindowRide()
     var starsOn = false
+    var signals = OutingSignals()
     let bornAt: Double
     var releasedAt: Double?
     /// 拎着走时指针的轨迹（舞台坐标），松手时用它算手甩出去的速度（行为里的速度已经过缩放和一步物理）。

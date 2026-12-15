@@ -6287,6 +6287,199 @@
    ],
    "ax": 4,
    "ay": 0
+  },
+  "esit_a": {
+   "w": 11,
+   "h": 9,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DEEEEEEED.",
+    ".DEAEEEEED.",
+    ".DEEAEEEED.",
+    ".DEAEEAAED.",
+    "DDDDDDDDDDD",
+    "..BB...BB.."
+   ],
+   "ax": 5,
+   "ay": 0
+  },
+  "esit_b": {
+   "w": 11,
+   "h": 9,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DEEEEEEED.",
+    ".DEAEEEEED.",
+    ".DEEAEEEED.",
+    ".DEAEEAAED.",
+    "DDDDDDDDDDD",
+    "..BC...BC.."
+   ],
+   "ax": 5,
+   "ay": 0
+  },
+  "esit_c": {
+   "w": 11,
+   "h": 9,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DEEEEEEED.",
+    ".DEAEEEEED.",
+    ".DEEAEEEED.",
+    ".DEAEEAAED.",
+    "DDDDDDDDDDD",
+    "..CB...CB.."
+   ],
+   "ax": 5,
+   "ay": 0
+  },
+  "esit_tuck": {
+   "w": 11,
+   "h": 8,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DEEEEEEED.",
+    ".DEAEEEEED.",
+    ".DEEAEEEED.",
+    ".DEAEEAAED.",
+    "DDDDDDDDDDD"
+   ],
+   "ax": 5,
+   "ay": 0
+  },
+  "night_0": {
+   "w": 11,
+   "h": 10,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DbbbbbbbD.",
+    ".DbbbbbbbD.",
+    ".DAbbbbbbD.",
+    "DDbbbbbbbDD",
+    ".DDDDDDDDD.",
+    "..BDDDDDB..",
+    "..BB...BB.."
+   ],
+   "ax": 5,
+   "ay": 0
+  },
+  "night_1": {
+   "w": 11,
+   "h": 10,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DbbbbbbbD.",
+    ".DbbbbbbbD.",
+    ".DbAbbbbbD.",
+    "DDbbbbbbbDD",
+    ".DDDDDDDDD.",
+    "..BDDDDDB..",
+    "..BB...BB.."
+   ],
+   "ax": 5,
+   "ay": 0
+  },
+  "night_2": {
+   "w": 11,
+   "h": 10,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DbbbbbbbD.",
+    ".DbbbbbbbD.",
+    ".DbbAbbbbD.",
+    "DDbbbbbbbDD",
+    ".DDDDDDDDD.",
+    "..BDDDDDB..",
+    "..BB...BB.."
+   ],
+   "ax": 5,
+   "ay": 0
+  },
+  "night_3": {
+   "w": 11,
+   "h": 10,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DbbbbbbbD.",
+    ".DbbbbbbbD.",
+    ".DbbbAbbbD.",
+    "DDbbbbbbbDD",
+    ".DDDDDDDDD.",
+    "..BDDDDDB..",
+    "..BB...BB.."
+   ],
+   "ax": 5,
+   "ay": 0
+  },
+  "night_4": {
+   "w": 11,
+   "h": 10,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DbbbbbbbD.",
+    ".DbbbbbbbD.",
+    ".DbbbbAbbD.",
+    "DDbbbbbbbDD",
+    ".DDDDDDDDD.",
+    "..BDDDDDB..",
+    "..BB...BB.."
+   ],
+   "ax": 5,
+   "ay": 0
+  },
+  "night_5": {
+   "w": 11,
+   "h": 10,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DbbbbbbbD.",
+    ".DbbbbbbbD.",
+    ".DbbbbbAbD.",
+    "DDbbbbbbbDD",
+    ".DDDDDDDDD.",
+    "..BDDDDDB..",
+    "..BB...BB.."
+   ],
+   "ax": 5,
+   "ay": 0
+  },
+  "night_6": {
+   "w": 11,
+   "h": 10,
+   "rows": [
+    ".....A.....",
+    ".....B.....",
+    "..CCCCCCC..",
+    ".DbbbbbbbD.",
+    ".DbbbbbbbD.",
+    ".DbbbbbbAD.",
+    "DDbbbbbbbDD",
+    ".DDDDDDDDD.",
+    "..BDDDDDB..",
+    "..BB...BB.."
+   ],
+   "ax": 5,
+   "ay": 0
   }
  },
  "clips": {
@@ -18963,6 +19156,666 @@
      ]
     }
    ]
+  },
+  "s_edge_sit": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "esit_a",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 67,
+     "layers": [
+      {
+       "pose": "esit_a",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "esit_b",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 67,
+     "layers": [
+      {
+       "pose": "esit_b",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "esit_c",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 67,
+     "layers": [
+      {
+       "pose": "esit_c",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s_edge_tuck": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "esit_tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "esit_tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s_night": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_0",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_1",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_2",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_3",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_4",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_5",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_6",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_5",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_4",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_3",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_2",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "night_1",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "r_combo_battery": {
+   "loop": false,
+   "where": "collapsed",
+   "roam": 0,
+   "extent": [
+    -6,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "surprised",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "low_battery",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "half_screen",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "low_battery",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "half_screen",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "low_battery",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "charged",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "charged_s",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "charged",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "charged_s",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "happy",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "eyes",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "r_combo_bang": {
+   "loop": false,
+   "where": "collapsed",
+   "roam": 0,
+   "extent": [
+    -6,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "surprised",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "sc_bang",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "sc_bang_s",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "sc_bang",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "sc_bang_s",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "hop_crouch",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "stretch",
+       "dx": 0,
+       "dy": 2,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "stretch",
+       "dx": 0,
+       "dy": 3,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "stretch",
+       "dx": 0,
+       "dy": 2,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "land",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "land_2",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "eyes",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "r_combo_tumble": {
+   "loop": false,
+   "where": "collapsed",
+   "roam": 0,
+   "extent": [
+    -7,
+    7
+   ],
+   "frames": [
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "hop_crouch",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "tw_r",
+       "dx": 0,
+       "dy": 1,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "tw_inv",
+       "dx": 0,
+       "dy": 3,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 83,
+     "layers": [
+      {
+       "pose": "tw_l",
+       "dx": 0,
+       "dy": 2,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "land",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "dz0_0",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "dz1_0",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "dz2_1",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "dz3_1",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "eyes",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
   }
  },
  "bindings": {
@@ -19165,7 +20018,12 @@
     "screen_heart",
     "salute_back"
    ],
-   "fiveClicks": "m_five",
+   "fiveClicks": [
+    "m_five",
+    "r_combo_battery",
+    "r_combo_bang",
+    "r_combo_tumble"
+   ],
    "carried": "m_carried",
    "thrown": "m_thrown",
    "land": "m_land",
@@ -19184,7 +20042,10 @@
    "reach": "play_reach",
    "greet": "play_greet",
    "wave": "play_wave",
-   "brace": "play_brace"
+   "brace": "play_brace",
+   "edgeSit": "s_edge_sit",
+   "edgeTuck": "s_edge_tuck",
+   "nightShift": "s_night"
   },
   "widget": {
    "normal": {

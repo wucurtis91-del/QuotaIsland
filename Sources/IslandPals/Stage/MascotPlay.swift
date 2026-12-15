@@ -121,7 +121,9 @@ struct MascotEnsemble {
     private var greeted: Set<Set<String>> = []
     private(set) var groupGestureMembers: Set<String> = []
 
-    mutating func update(_ members: [Member], pointer: PointerSample, enabled: Bool) -> [String: MascotCue] {
+    /// `pointerGestures`：指针划过一排挥手、停在一排上面叠罗汉，要你最近跟其中一只玩过才有；两只碰面打招呼不用。
+    mutating func update(_ members: [Member], pointer: PointerSample, enabled: Bool,
+                         pointerGestures: Bool = true) -> [String: MascotCue] {
         guard enabled else { self = MascotEnsemble(); return [:] }
         let groups = Self.groups(members)
         let pairs = groups.filter { $0.count == 2 }
@@ -130,7 +132,7 @@ struct MascotEnsemble {
         greeted.formIntersection(presentPairs)
         for pair in presentPairs where pairsSince[pair] == nil { pairsSince[pair] = pointer.t }
 
-        let group = groups.first { row in
+        let group = !pointerGestures ? [] : groups.first { row in
             guard row.count >= 3, let first = row.first, let last = row.last else { return false }
             let head = row.map { $0.feet.y - $0.size.height }.min()!
             return (first.feet.x - 28...last.feet.x + 28).contains(pointer.p.x)

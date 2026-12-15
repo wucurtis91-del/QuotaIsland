@@ -115,6 +115,10 @@ final class SessionStore: ObservableObject {
     var onSendReply: ((String, [String: Any]) -> Bool)?
     /// 任务完成庆祝回调（供出走导演触发周边庆祝出走）。
     var onTaskCelebrated: ((AgentKind) -> Void)?
+    /// 这家的吉祥物现在在岛外吗（自动出岛或被拖出去）。
+    var isOutside: ((AgentKind) -> Bool)?
+    /// 它在岛外时，它那家的推送、开工交给岛外那只演，岛上不弹（弹了会把它叫回来）。
+    var onOutsideBurst: ((Burst) -> Void)?
     /// 演示用「立刻出岛」：命令行 `islandpals-hook demo outing-perimeter|outing-fullscreen` 也走这里（true = 满屏）。
     var onDemoOuting: ((Bool) -> Void)?
 
@@ -1671,6 +1675,10 @@ final class SessionStore: ObservableObject {
         if !b.isPreview, settings.focus != .normal {
             if [.hello,.done,.started,.push,.compacting,.archived,.restored,.deleted].contains(b.kind) { return }
             if settings.privateDisplay && b.kind != .error && b.kind != .waiting { return }
+        }
+        if [.push, .started].contains(b.kind), isOutside?(b.agent) == true {
+            onOutsideBurst?(b)
+            return
         }
         var adjusted = b
         if b.kind == .done || b.kind == .waiting {

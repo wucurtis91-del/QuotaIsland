@@ -56,7 +56,7 @@ final class PalActor {
     }
 }
 
-enum FXKind: Equatable { case dust, heart, sparkle, bang, pinch }
+enum FXKind: Equatable { case dust, heart, sparkle, bang, pinch, twinkle }
 
 final class StageFX {
     private let root: CALayer
@@ -145,6 +145,9 @@ final class StageFX {
                 let l = square(colors[k % colors.count], size: cell * 0.67)
                 fly(l, from: p, to: CGPoint(x: p.x + cos(an) * 46, y: p.y + sin(an) * 34), duration: 0.6)
             }
+        case .twinkle:
+            // 一颗小星往上飘（刚重置冒的星、四角星飘过去拖的星点）
+            fly(sprite(PixelImage.star, cell: cell * 0.67), from: p, to: CGPoint(x: p.x + 2, y: p.y - 18), duration: 0.7)
         case .pinch:
             let open = sprite(PixelImage.pinchOpen, cell: cell * 0.67)
             fly(open, from: p, to: p, duration: 0.12)
@@ -186,7 +189,39 @@ final class StageFX {
         for l in live { l.removeAllAnimations(); l.removeFromSuperlayer() }
         live.removeAll()
         setStars(above: nil)
+        sync([])
     }
 
-    var liveCount: Int { live.count + (stars == nil ? 0 : 1) }
+    private var propLayers: [CALayer] = []
+    private var propArts: [PropArt] = []
+
+    /// 每帧对上要画的小道具（额度条、砖、沙漏……）：多的删、少的补、图换了才换。不接点击。
+    func sync(_ props: [StageProp]) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        while propLayers.count > props.count {
+            propLayers.removeLast().removeFromSuperlayer()
+            propArts.removeLast()
+        }
+        for (i, p) in props.enumerated() {
+            if i >= propLayers.count {
+                let l = sprite(PropImages.image(p.art), cell: p.cell)
+                l.actions = ["position": NSNull(), "opacity": NSNull(), "contents": NSNull(), "bounds": NSNull()]
+                root.addSublayer(l)
+                propLayers.append(l)
+                propArts.append(p.art)
+            } else if propArts[i] != p.art {
+                let img = PropImages.image(p.art)
+                let c = space.snapCell(p.cell)
+                propLayers[i].contents = img
+                propLayers[i].bounds = CGRect(x: 0, y: 0, width: CGFloat(img?.width ?? 1) * c, height: CGFloat(img?.height ?? 1) * c)
+                propArts[i] = p.art
+            }
+            propLayers[i].position = space.toLayer(space.snap(p.center))
+            propLayers[i].opacity = Float(p.opacity)
+        }
+        CATransaction.commit()
+    }
+
+    var liveCount: Int { live.count + (stars == nil ? 0 : 1) + propLayers.count }
 }

@@ -4,19 +4,33 @@ import XCTest
 final class MascotPlayTests: XCTestCase {
     let floor = Ledge(kind: .floor, y: 400, x0: 0, x1: 700)
 
-    func testCrabJumpsToAStillPointerOverItsHead() {
-        var config = PalBehavior.Config(agent: .claude)
-        config.strolls = false
-        var crab = PalBehavior(body: .standing(on: floor, x: 200), now: 0, config: config, seed: 1)
-        let world = PhysicsWorld(size: CGSize(width: 700, height: 400), ledges: [floor])
-        var highestFoot = floor.y
-        for i in 0...108 {
-            let t = Double(i) / 60
-            let pointer = PointerSample(t: t, p: CGPoint(x: 200, y: 340))
-            let (frame, _) = crab.tick(now: t, dt: 1 / 60, pointer: pointer, world: world, island: .zero)
-            highestFoot = min(highestFoot, frame.pos.y)
+    /// 跳起来够指针只在你跟它玩过之后（停在它身上半秒认领它）才有；没碰过它就只看不跳。
+    func testCrabJumpsToAStillPointerOverItsHeadOnlyAfterYouClaimIt() {
+        for claimFirst in [false, true] {
+            var config = PalBehavior.Config(agent: .claude)
+            config.strolls = false
+            var crab = PalBehavior(body: .standing(on: floor, x: 200), now: 0, config: config, seed: 1)
+            let world = PhysicsWorld(size: CGSize(width: 700, height: 400), ledges: [floor])
+            var t = 0.0
+            func hold(_ p: CGPoint, _ seconds: Double) -> CGFloat {
+                var highest = floor.y
+                let end = t + seconds
+                while t < end {
+                    t += 1 / 60
+                    let (frame, _) = crab.tick(now: t, dt: 1 / 60, pointer: PointerSample(t: t, p: p), world: world, island: .zero)
+                    highest = min(highest, frame.pos.y)
+                }
+                return highest
+            }
+            _ = hold(CGPoint(x: 600, y: 60), 0.2)
+            if claimFirst {
+                let body = crab.rect
+                _ = hold(CGPoint(x: body.midX, y: body.midY), 0.7)
+                XCTAssertTrue(crab.acceptsClicks)
+            }
+            let highest = hold(CGPoint(x: 200, y: 340), 1.8)
+            if claimFirst { XCTAssertLessThan(highest, floor.y - 12) } else { XCTAssertEqual(highest, floor.y) }
         }
-        XCTAssertLessThan(highestFoot, floor.y - 12)
     }
 }
 
@@ -115,6 +129,11 @@ extension MascotPlayTests {
         members = row([.codex, .claude, .antigravity])
         for t in [1.0, 1.6] { XCTAssertTrue(group.update(members, pointer: pointer(t, 170, 325, 2), enabled: true).isEmpty) }
         for t in [2.0, 2.6] { XCTAssertTrue(group.update(members, pointer: pointer(t), enabled: false).isEmpty) }
+        // 没跟其中任何一只玩过：指针停在一排上面不叠罗汉
+        var passive = MascotEnsemble()
+        for t in [3.0, 3.6, 5.0] {
+            XCTAssertTrue(passive.update(members, pointer: pointer(t), enabled: true, pointerGestures: false).isEmpty)
+        }
     }
 
     func testGrabbingFromTowerUsesVisibleFeetAndFallingKeepsSpeciesPhysics() {

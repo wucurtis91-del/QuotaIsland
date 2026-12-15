@@ -38,6 +38,10 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     /// 面板是被「拿着靠近」打开的：拿着离开就收回去。
     private var springOpened = false
     private var petClickTimes: [AgentKind: [Double]] = [:]
+    /// 岛上连击反应：轮到第几种、这一段演到什么时候、演的时候又点满一轮没有
+    private var comboTurn: [AgentKind: Int] = [:]
+    private var comboUntil: [AgentKind: Double] = [:]
+    private var comboQueued: Set<AgentKind> = []
     private var lastUserAppClickAt: Double = -Double.infinity
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
@@ -341,6 +345,14 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         let director = EscapeDirector(host: self, store: store)
         self.escapeDirector = director
         self.dragOut = DragOutDirector(host: self)
+        // 吉祥物在岛外时，它那家的推送、开工不在岛上弹（不把它叫回来），改由岛外那只演
+        store.isOutside = { [weak self] agent in
+            self?.escapeDirector?.outsideAgent == agent || self?.dragOut?.hasPal(agent: agent) == true
+        }
+        store.onOutsideBurst = { [weak self] b in
+            self?.escapeDirector?.perform(b)
+            self?.dragOut?.perform(b)
+        }
         store.onShowTab = { [weak self] tab in
             guard let self else { return }
             self.cancelHoverTimers()
@@ -1067,13 +1079,35 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         let now = CACurrentMediaTime()
         var times = (petClickTimes[agent] ?? []).filter { now - $0 <= 2.0 }
         times.append(now)
+        let playing = now < (comboUntil[agent] ?? 0)
         if times.count >= 5 {
             petClickTimes[agent] = []
-            _ = MascotDirector.shared.request(agent, path: "mouse.fiveClicks")
+            if playing {
+                // 正在演连击：不打断，这段演完接着演下一种
+                guard !comboQueued.contains(agent) else { return }
+                comboQueued.insert(agent)
+                DispatchQueue.main.asyncAfter(deadline: .now() + ((comboUntil[agent] ?? now) - now)) { [weak self] in
+                    guard let self, self.comboQueued.remove(agent) != nil else { return }
+                    self.playIslandCombo(agent)
+                }
+            } else {
+                playIslandCombo(agent)
+            }
         } else {
             petClickTimes[agent] = times
-            _ = MascotDirector.shared.request(agent, path: "mouse.pet")
+            // 演连击的时候点一下只计数，不换成「摸一下」把它打断
+            if !playing { _ = MascotDirector.shared.request(agent, path: "mouse.pet") }
         }
+    }
+
+    /// 连击反应换下一种（几种轮着来，不连着重复）。
+    private func playIslandCombo(_ agent: AgentKind) {
+        let count = MascotPacks.pack(agent)?.variants(path: "mouse.fiveClicks")?.clips.count ?? 1
+        let turn = ((comboTurn[agent] ?? -1) + 1) % max(1, count)
+        comboTurn[agent] = turn
+        guard MascotDirector.shared.request(agent, path: "mouse.fiveClicks", rotate: turn) else { return }
+        let length = StageSpriteCache.clipDuration(for: agent, path: "mouse.fiveClicks", rotate: turn) ?? 1.5
+        comboUntil[agent] = CACurrentMediaTime() + length
     }
 
     func noteUserActivation() {
@@ -1117,6 +1151,14 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             demoOutingWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
+    }
+
+    // MARK: OutingSignalSource（岛外那只「知道」的事，两个导演共用）
+
+    func outingSignals(for agent: AgentKind, key: String?) -> OutingSignals {
+        let hub = MonitorHub.shared
+        return OutingSignals.derive(agent: agent, key: key, sessions: store.visibleSessions,
+                                    mood: hub.mood(for: agent), quota: hub.ringQuota(for: agent), now: Date())
     }
 
     // MARK: IslandMascotHost（供 EscapeDirector 读写岛内实测坐标与交接）

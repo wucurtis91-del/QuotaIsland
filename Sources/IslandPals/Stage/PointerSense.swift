@@ -165,9 +165,11 @@ public struct ReactionPolicy: Equatable {
     public init() {}
 
     /// `busy`：角色正忙（被拎着、在天上、晕着、正在演别的反应）。
-    public mutating func decide(sense s: PointerSense, now: Double, palCenterX: CGFloat, busy: Bool) -> PointerReaction {
+    /// `engaged`：你最近 10 秒跟它玩过（见 Courtesy.swift）。没玩过时一律不反应：挥手、躲、追、夹都要你先主动。
+    public mutating func decide(sense s: PointerSense, now: Double, palCenterX: CGFloat, busy: Bool,
+                                engaged: Bool = true) -> PointerReaction {
         if s.zone >= .near { lastNear = now }
-        guard !busy, let p = s.last else { return .none }
+        guard engaged, !busy, let p = s.last else { return .none }
         if p.leftDown { return .none }
 
         if s.zone == .touching, now - s.stillSince >= cfg.pinchDwell, now - s.zoneSince >= cfg.pinchDwell * 0.5,

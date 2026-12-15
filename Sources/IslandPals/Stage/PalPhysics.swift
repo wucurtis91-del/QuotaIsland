@@ -50,10 +50,21 @@ public struct PhysicsWorld: Equatable {
         public var gap: ClosedRange<CGFloat>?
         public init(y: CGFloat, gap: ClosedRange<CGFloat>?) { self.y = y; self.gap = gap }
     }
+    /// 给出了平台的那些窗口的整块矩形：用来认出平台的哪一端是窗口真正的边（坐窗边、跳隔壁窗口要），物理本身不用。
+    public var windowFrames: [CGWindowID: CGRect] = [:]
     public init(size: CGSize, ledges: [Ledge], ceiling: Ceiling? = nil) {
         self.size = size; self.ledges = ledges; self.ceiling = ceiling
     }
-    public init(_ w: World) { self.init(size: w.size, ledges: w.allLedges) }
+    public init(_ w: World) {
+        self.init(size: w.size, ledges: w.allLedges)
+        windowFrames = w.windowFrames
+    }
+
+    /// 这条窗口上沿的左 / 右端是不是窗口真正的边（不是被别的窗口挡住切出来的）。
+    public func trueEnds(of l: Ledge) -> (left: Bool, right: Bool) {
+        guard case .windowTop(let id, _) = l.kind, let f = windowFrames[id] else { return (false, false) }
+        return (abs(l.x0 - f.minX) <= 2, abs(l.x1 - f.maxX) <= 2)
+    }
 }
 
 public struct PalBody: Equatable {
