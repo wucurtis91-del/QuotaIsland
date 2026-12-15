@@ -140,7 +140,27 @@ final class Settings: ObservableObject {
     @Published var stageEscapeMode: StageEscapeMode { didSet { d.set(stageEscapeMode.rawValue, forKey: "stageEscapeMode") } }
     /// A zero interval or stay independently selects the original automatic timing.
     @Published var outingIntervalMinutes: Double { didSet { d.set(outingIntervalMinutes, forKey: "outingIntervalMinutes") } }
+    /// 岛外停留时间（秒）：0 = 自动，`outingStayUnlimited`（-1）= 不限时，其余是 `outingStayStops` 里的一档。
     @Published var outingStaySeconds: Double { didSet { d.set(outingStaySeconds, forKey: "outingStaySeconds") } }
+    /// 「不限时」：一直待在外面，直到你把它拎回岛上（全屏、共享屏幕等礼仪检查照样会叫它回去）。
+    static let outingStayUnlimited: Double = -1
+    /// 设置里能选的停留档位（秒），从短到长，最后一档是不限时。
+    static let outingStayStops: [Double] = [0, 10, 20, 30, 45, 60, 90, 120, 180, 300,
+                                           600, 900, 1200, 1800, 2700, 3600, 7200, outingStayUnlimited]
+    /// 实际用的停留上限：nil = 自动；`.infinity` = 不限时。
+    var outingStayLimit: Double? {
+        if outingStaySeconds < 0 { return .infinity }
+        return outingStaySeconds > 0 ? outingStaySeconds : nil
+    }
+    /// 存着的秒数最接近哪一档（旧版本存的 5 秒一格的值也能对上）。
+    static func outingStayStopIndex(for seconds: Double) -> Int {
+        if seconds < 0 { return outingStayStops.count - 1 }
+        var best = 0
+        for (i, v) in outingStayStops.enumerated() where v >= 0 && abs(v - seconds) < abs(outingStayStops[best] - seconds) {
+            best = i
+        }
+        return best
+    }
     /// 是否允许出岛舞台出现在系统截图与录屏里（默认关，对应 sharingType = .none）。
     @Published var stageAllowCapture: Bool { didSet { d.set(stageAllowCapture, forKey: "stageAllowCapture") } }
     /// 鼠标互动（岛内摸一摸 / 连点彩蛋，以及岛外拎起甩出）。
@@ -175,7 +195,8 @@ final class Settings: ObservableObject {
         }
         stageEscapeMode = StageEscapeMode(rawValue: d.string(forKey: "stageEscapeMode") ?? "") ?? .fullScreen
         outingIntervalMinutes = min(120, max(0, d.double(forKey: "outingIntervalMinutes").rounded()))
-        outingStaySeconds = min(300, max(0, (d.double(forKey: "outingStaySeconds") / 5).rounded() * 5))
+        let savedStay = d.double(forKey: "outingStaySeconds")
+        outingStaySeconds = savedStay < 0 ? Self.outingStayUnlimited : min(7200, max(0, (savedStay / 5).rounded() * 5))
         stageAllowCapture = d.object(forKey: "stageAllowCapture") as? Bool ?? false
         mouseInteractionEnabled = d.object(forKey: "mouseInteractionEnabled") as? Bool ?? true
     }

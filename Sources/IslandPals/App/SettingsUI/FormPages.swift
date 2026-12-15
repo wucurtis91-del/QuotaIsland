@@ -698,12 +698,13 @@ struct InteractTabView: View {
                     }
                     NightFormRow(
                         title: L("岛外停留时间", "Time Away"),
-                        sub: L("自动出岛后在目的地停留的时间；手动拖出后从最后一次互动计时",
-                               "Time at the destination. For dragged mascots, starts after the last interaction.")
+                        sub: L("自动出岛后在目的地停留的时间；手动拖出后从最后一次互动计时。选「不限时」就一直待着，拎回岛上才回去",
+                               "Time at the destination. For dragged mascots, starts after the last interaction. With No Limit, it stays until you carry it back.")
                     ) {
-                        NightInteractiveSlider(value: $settings.outingStaySeconds, range: 0...300, step: 5,
+                        NightInteractiveSlider(value: outingStayStop,
+                                               range: 0...Double(Settings.outingStayStops.count - 1), step: 1,
                                                label: L("岛外停留时间", "Time Away")) { v in
-                            v == 0 ? L("自动", "Auto") : L("\(Int(v)) 秒", "\(Int(v)) s")
+                            Self.outingStayLabel(Settings.outingStayStops[min(Settings.outingStayStops.count - 1, max(0, Int(v.rounded())))])
                         }
                     }
                     toggleRow(
@@ -723,6 +724,25 @@ struct InteractTabView: View {
                 .nightPanel()
             }
         }
+    }
+
+    /// 停留时间滑块按档位走（不是按秒），档位从几秒到几小时，最后一档不限时。
+    private var outingStayStop: Binding<Double> {
+        Binding(
+            get: { Double(Settings.outingStayStopIndex(for: settings.outingStaySeconds)) },
+            set: { i in
+                let stops = Settings.outingStayStops
+                settings.outingStaySeconds = stops[min(stops.count - 1, max(0, Int(i.rounded())))]
+            }
+        )
+    }
+
+    static func outingStayLabel(_ seconds: Double) -> String {
+        if seconds < 0 { return L("不限时", "No limit") }
+        if seconds == 0 { return L("自动", "Auto") }
+        if seconds < 120 { return L("\(Int(seconds)) 秒", "\(Int(seconds)) s") }
+        if seconds < 3600 { return L("\(Int(seconds / 60)) 分", "\(Int(seconds / 60)) min") }
+        return L("\(Int(seconds / 3600)) 小时", "\(Int(seconds / 3600)) h")
     }
 
     private func toggleRow(_ title: String, sub: String?, last: Bool = false, isOn: Binding<Bool>) -> some View {

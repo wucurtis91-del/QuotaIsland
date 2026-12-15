@@ -2,7 +2,11 @@ import AppKit
 import Combine
 import CoreGraphics
 import Foundation
+import OSLog
 import QuartzCore
+
+/// 出岛为什么开始、为什么收场（`/usr/bin/log show --predicate 'subsystem == "IslandPals" AND category == "outing"'`）。
+private let outingLog = Logger(subsystem: "IslandPals", category: "outing")
 
 /// 岛向出走舞台报出的角色实测位置（AppKit 全局坐标，已对齐目标屏幕设备像素）。
 /// （注：MascotRenderer.swift 已定义同名 2D 绘制盒 MascotBox，此处命名为 StageMascotBox 避免冲突。）
@@ -104,9 +108,9 @@ final class EscapeDirector {
 
     /// 岛要展开、burst 开始或回复窗口弹出时由宿主调用。
     func abort(_ why: String) {
-        _ = why
         abortGeneration &+= 1
         guard let cur = active else { return }
+        outingLog.notice("abort \(cur.agent.rawValue, privacy: .public): \(why, privacy: .public)")
         // 若这次出走所在的屏幕已从 NSScreen.screens 消失，displayLink 不会再回调，跳过淡出直接收尾
         if StageSpace.screen(for: cur.space.displayID) == nil {
             teardownActive(restoreIsland: true)
@@ -592,7 +596,7 @@ final class EscapeDirector {
             var opts = EscapeScript.Options()
             opts.islandCell = box.cell
             opts.stageCell = 3.0
-            opts.staySeconds = Settings.shared.outingStaySeconds
+            opts.staySeconds = Settings.shared.outingStayLimit ?? 0
             let timeline: Timeline = (tier == .perimeter)
                 ? EscapeScript.perimeter(agent: agent, start: islandFeet, world: world, options: opts)
                 : EscapeScript.fullScreen(agent: agent, start: islandFeet, world: world, options: opts)
@@ -642,6 +646,7 @@ final class EscapeDirector {
                 self?.handleHitInput(input)
             }
 
+            outingLog.notice("start \(agent.rawValue, privacy: .public) tier=\(tier == .perimeter ? "perimeter" : "fullScreen", privacy: .public) demo=\(isDemo) stay=\(Settings.shared.outingStaySeconds)")
             self.active = outing
             self.attachActiveObserver()
             self.startQuickCheckTimer()
@@ -815,6 +820,7 @@ final class EscapeDirector {
             }
             // 脚下的窗口是被系统挪走的（点桌面让窗口让开等）：不跟，马上重扫，从原地掉下去
             if cur.ride.consumeLeftBehind() { cur.nextWorldScan = 0 }
+            let wasHeld = behavior.isHeld
             let (frame, events) = behavior.tick(now: now, dt: CGFloat(dt), pointer: ptr,
                                                 world: cur.phys, island: cur.islandFeet, interactive: interactive)
             for e in events {
@@ -835,6 +841,15 @@ final class EscapeDirector {
             if starsOn { cur.fx.setStars(above: behavior.rect) }
             cur.hit.apply(cur.gate.decide(now: now, pal: behavior.rect, pointerDistance: behavior.sense.distance,
                                           held: behavior.isHeld, interactive: interactive))
+
+            // 拎着它在岛跟前松手 = 送它回岛（「不限时」时这是叫它回去的办法）
+            if wasHeld, !behavior.isHeld, Self.releasedAtIsland(ptr.p, islandFeet: cur.islandFeet) {
+                cur.fx.setStars(above: nil)
+                behavior.play.cancel()
+                cur.hit.hide()
+                beginHoming(cur: cur, from: behavior.body.pos, fromCell: behavior.cfg.cell, now: now)
+                return
+            }
 
             let elapsed = now - enteredAt
             let idleAfterInteract = now - behavior.lastInteractionTime
@@ -890,6 +905,11 @@ final class EscapeDirector {
         }
     }
 
+    /// 松手点是不是在岛跟前（舞台坐标，y 向下）：岛中心左右约 90pt、岛下沿往下约 40pt 以内。
+    static func releasedAtIsland(_ p: CGPoint, islandFeet: CGPoint) -> Bool {
+        abs(p.x - islandFeet.x) <= 90 && p.y <= islandFeet.y + 40
+    }
+
     // MARK: - 互动接管 / 回家 / 扫窗口 / 销毁
 
     private func handleHitInput(_ input: PlayInput) {
@@ -933,12 +953,13 @@ final class EscapeDirector {
         let body: PalBody = nearest.map { PalBody.standing(on: $0, x: pos.x) }
             ?? PalBody(pos: pos, vel: .zero, grounded: false, ledge: nil, bounces: 0)
         let behavior = PalBehavior(body: body, now: now, config: cfg)
-        let stay = Settings.shared.outingStaySeconds
+        let stay = Settings.shared.outingStayLimit ?? 0
         cur.phase = .live(behavior: behavior, enteredAt: now, minStay: stay > 0 ? stay : minStay,
                           maxStay: stay > 0 ? stay + 5 : 42, starsOn: false)
     }
 
     private func beginHoming(cur: ActiveOuting, from: CGPoint, fromCell: CGFloat, now: Double) {
+        outingLog.notice("homing \(cur.agent.rawValue, privacy: .public)")
         cur.hit.hide()
         // 重新向岛读当前位置（岛可能已移动）
         guard let freshBox = host?.mascotBox(for: cur.agent),

@@ -498,7 +498,7 @@ final class DragOutDirector {
             guard pal.releasedAt != nil, !beh.isHeld else { return }
             let alive = host?.dragOutSessionAlive(pal.key) ?? false
             let idle = now - beh.lastInteractionTime
-            let customStay = Settings.shared.outingStaySeconds
+            let customStay = Settings.shared.outingStayLimit ?? 0
             let idleLimit = customStay > 0 ? customStay : Self.idleReturnSeconds
             let tooLong = customStay > 0 ? idle >= customStay + 5 : now - pal.bornAt >= Self.maxStaySeconds
             guard !alive || tooLong || idle >= idleLimit else { return }

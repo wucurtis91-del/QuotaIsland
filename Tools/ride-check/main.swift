@@ -103,6 +103,27 @@ for agent in [AgentKind.claude, .codex, .antigravity] {
                   "周边巡逻 \(agent) x=\(x) 停留 \(seconds)s，两个小动作都在岛附近")
         }
     }
+    // 更长的档位（10 分钟到 2 小时）和不限时：只写一圈来回、循环播放，期满凑整到整圈，回家前回到出发点。
+    for seconds in [600.0, 3600.0, 7200.0, Double.infinity] {
+        var options = EscapeScript.Options()
+        options.staySeconds = seconds
+        for x in [CGFloat(40), 756, 1472] {
+            let path = EscapeScript.perimeter(agent: agent, start: CGPoint(x: x, y: 32), world: world, options: options)
+            let arrive = path.time(ofMark: "perimeter-arrival")!
+            let leave = path.time(ofMark: "return-home")!
+            guard let loop = path.loop else { check(false, "长停留 \(agent) \(seconds)s 没有循环"); continue }
+            let lap = loop.end - loop.start
+            let inBounds = path.keys.allSatisfy { abs($0.pos.x - x) <= 120 }
+            let few = path.keys.count < 40
+            let timing = seconds.isInfinite
+                ? leave.isInfinite && path.duration.isInfinite
+                : leave - arrive >= seconds && leave - arrive < seconds + lap + 2
+            let seam = seconds.isInfinite || hypot(path.sample(at: loop.until - 0.001).pos.x - path.sample(at: path.duration).pos.x,
+                                                   path.sample(at: loop.until - 0.001).pos.y - path.sample(at: path.duration).pos.y) < 1.5
+            check(inBounds && few && timing && seam,
+                  "长停留 \(agent) x=\(x) \(seconds.isInfinite ? "不限时" : "\(Int(seconds))s")：循环一圈、在岛附近、到点回家不跳")
+        }
+    }
 }
 print(fails == 0 ? "ALL OK" : "\(fails) FAILED")
 if fails > 0 { exit(1) }

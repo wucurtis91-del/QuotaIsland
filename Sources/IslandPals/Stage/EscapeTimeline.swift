@@ -76,11 +76,32 @@ struct TimelineSample: Equatable {
 struct Timeline: Equatable {
     var keys: [Key]
     var cues: [TimedCue]
+    /// 关键帧里 [start, end) 这一段从 start 起反复播放，直到播放时间到 until（可以是无穷：不限时），
+    /// 然后接着播 end 以后的部分。长时间停留只写一圈动作，不按停留时长生成成千上万个关键帧。
+    var loop: Loop? = nil
     struct TimedCue: Equatable { var t: Double; var cue: Cue }
+    struct Loop: Equatable { var start: Double; var end: Double; var until: Double }
 
-    var duration: Double { keys.last?.t ?? 0 }
+    /// 循环让 end 以后的关键帧和提示往后推了多久。
+    private var loopShift: Double { loop.map { $0.until - $0.end } ?? 0 }
 
-    func sample(at time: Double) -> TimelineSample {
+    var duration: Double { (keys.last?.t ?? 0) + loopShift }
+
+    /// 播放时间 → 关键帧时间。
+    func keyTime(_ time: Double) -> Double {
+        guard let l = loop, time > l.start, l.end - l.start > 1e-6 else { return time }
+        if time < l.until { return l.start + (time - l.start).truncatingRemainder(dividingBy: l.end - l.start) }
+        return l.end + (time - l.until)
+    }
+
+    /// 关键帧时间上的提示 → 播放时间（循环里面的提示只在第一圈响）。
+    private func playTime(ofCue t: Double) -> Double {
+        guard let l = loop, t >= l.end else { return t }
+        return t + loopShift
+    }
+
+    func sample(at playTime: Double) -> TimelineSample {
+        let time = keyTime(playTime)
         guard let first = keys.first else {
             return TimelineSample(pos: .zero, vel: .zero, cell: 3, sx: 1, sy: 1, opacity: 0,
                                   outlined: false, flipX: false, motion: .frozenStand, segmentElapsed: 0)
@@ -128,11 +149,11 @@ struct Timeline: Equatable {
     }
 
     func cues(after t0: Double, upTo t1: Double) -> [Cue] {
-        cues.filter { $0.t > t0 && $0.t <= t1 }.map { $0.cue }
+        cues.filter { let t = playTime(ofCue: $0.t); return t > t0 && t <= t1 }.map { $0.cue }
     }
 
     func time(ofMark name: String) -> Double? {
-        cues.first { $0.cue == .mark(name) }?.t
+        cues.first { $0.cue == .mark(name) }.map { playTime(ofCue: $0.t) }
     }
 }
 
@@ -239,7 +260,14 @@ struct TimelineBuilder {
 
     mutating func cue(_ c: Cue) { cues.append(.init(t: now, cue: c)) }
 
-    func build() -> Timeline { Timeline(keys: keys, cues: cues) }
+    private(set) var loop: Timeline.Loop?
+
+    /// 把 [start, 现在) 这段设成循环，一直播到 until。
+    mutating func loop(from start: Double, until: Double) {
+        loop = Timeline.Loop(start: start, end: now, until: until)
+    }
+
+    func build() -> Timeline { Timeline(keys: keys, cues: cues, loop: loop) }
 }
 
 /// 生成出岛剧本（周边 / 满屏），起点和格子大小必须由岛报过来。
@@ -255,6 +283,9 @@ enum EscapeScript {
     }
 
     /// 周边出走：始终停留在岛周围约 120pt 内（探头、挂边、落一小段再爬/飘/瞬移回来）。
+    /// 周边出走停留超过这么久（秒，原来设置的上限）就改成循环播放一圈来回；5 分钟以内照旧按秒写满。
+    static let loopedPatrolAfter: Double = 300
+
     static func perimeter(agent: AgentKind, start: CGPoint, world: World, options o: Options = Options()) -> Timeline {
         let bodyH = PalFrame.bodySize(agent: agent, cell: o.stageCell).height
         let gravity: CGFloat = (agent == .antigravity) ? 900 : o.gravity
@@ -309,7 +340,19 @@ enum EscapeScript {
         let stay = o.staySeconds > 0 ? o.staySeconds : lookDur + flourish + crossing + encore
         let until = arrived + stay
         var outbound = true
-        while until - b.now > 0.001 {
+        if stay > EscapeScript.loopedPatrolAfter {
+            // 停得久（几分钟到不限时）：只写一圈来回，时间线循环播放。
+            // 期满时间凑整到整圈，结束时正好回到出发点，接回岛的那一段不会跳。
+            let loopStart = b.now
+            b.hold(flourish, motion: .clip(path: "stage.flourish"))
+            if abs(patrolX - targetX) > 0.5 { b.walk(toX: patrolX, speed: o.walkSpeed, path: walkPath) }
+            b.hold(encore, motion: .clip(path: "stage.encore"))
+            if abs(patrolX - targetX) > 0.5 { b.walk(toX: targetX, speed: o.walkSpeed, path: walkPath) }
+            let lap = b.now - loopStart
+            let left = until - loopStart
+            b.loop(from: loopStart, until: left.isFinite ? loopStart + (left / lap).rounded(.up) * lap : .infinity)
+        }
+        while b.loop == nil, until - b.now > 0.001 {
             let trick = outbound ? "stage.flourish" : "stage.encore"
             b.hold(min(until - b.now, outbound ? flourish : encore), motion: .clip(path: trick))
             let distance = CGFloat(min(crossing, max(0, until - b.now))) * o.walkSpeed
