@@ -81,6 +81,7 @@ final class DragOutDirector {
     private var phys = PhysicsWorld(size: .zero, ledges: [])
     private var pals: [FreePal] = []
     private var ensemble = MascotEnsemble()
+    private var crew = MascotCrew()
     private var nextWorldScan: Double = 0
     private var scanning = false
     private let scanQueue = DispatchQueue(label: "islandpals.dragout.world-scan", qos: .userInitiated)
@@ -101,13 +102,24 @@ final class DragOutDirector {
     func hasPal(agent: AgentKind) -> Bool { pals.contains { $0.agent == agent } }
     private var nextSignals: Double = 0
 
-    /// 它在外面时它那家推送了：不在岛上弹，由它在原地演小火箭（分镜 v2 S4 / 先打底）。
+    /// 它在外面时它那家推送了（S4 原地放小火箭或烟花）、在压缩上下文（S23 压箱子）：不在岛上弹，由它在外面演。
     func perform(_ b: Burst) {
-        guard b.kind == .push else { return }
+        guard b.kind == .push || b.kind == .compacting else { return }
         let pal = pals.first { $0.key == b.sourceSession?.key } ?? pals.first { $0.agent == b.agent }
         guard let pal, case .live(var beh) = pal.phase else { return }
-        dragLog.notice("push outside \(pal.agent.rawValue, privacy: .public)")
-        beh.perform("burst.push", now: CACurrentMediaTime())
+        dragLog.notice("\(b.kind == .push ? "push" : "compacting", privacy: .public) outside \(pal.agent.rawValue, privacy: .public)")
+        let now = CACurrentMediaTime()
+        if b.kind == .push { beh.launch(now: now) } else { beh.noteCompacting(now: now) }
+        pal.phase = .live(beh)
+    }
+
+    /// S4 它在外面时它那家提交了：脚边掉一枚金币。
+    func noteCommit(agent: AgentKind, key: String?) {
+        let pal = pals.first { $0.key == key } ?? pals.first { $0.agent == agent }
+        guard let pal, case .live(var beh) = pal.phase else { return }
+        for e in beh.noteCommit(now: CACurrentMediaTime()) {
+            if case .fx(let kind, let at) = e { pal.fx.emit(kind, at: at, cell: beh.cfg.cell) }
+        }
         pal.phase = .live(beh)
     }
     var outKeys: [String] { pals.map(\.key) }
@@ -156,7 +168,9 @@ final class DragOutDirector {
             let tile = space.fromAppKit(m.tileRect)
             let tileBody = PalFrame.bodySize(agent: m.agent, cell: m.cell)
             let feet = CGPoint(x: tile.midX, y: tile.midY + tileBody.height / 2)
-            let cfg = PalBehavior.Config(agent: m.agent, cell: Self.stageCell)
+            var cfg = PalBehavior.Config(agent: m.agent, cell: Self.stageCell)
+            // S5 停留时间 10 分钟以上或不限时，你走开了它才睡
+            cfg.canNap = (Settings.shared.outingStayLimit ?? 0) >= 600
             let size = PalFrame.bodySize(agent: m.agent, cell: Self.stageCell)
 
             // 领头那只硬跟指针；其余左右交替排开、越往外越低、越往外拖尾越多，松手时略微散开
@@ -417,8 +431,26 @@ final class DragOutDirector {
             return false
         }
         let cues = ensemble.update(members, pointer: ptr, enabled: interactive, pointerGestures: anyEngaged)
+        // S9 抛接、S10 一起坐、S25 分电、S21 学影子：几只自己凑在一起演
+        let crewMembers = pals.compactMap { pal -> MascotCrew.Member? in
+            guard pal.releasedAt != nil, case .live(let b) = pal.phase, b.availableForPlay,
+                  let ledge = b.standingLedge else { return nil }
+            return .init(key: pal.key, agent: pal.agent, feet: b.body.pos, size: b.bodySize, ledge: ledge,
+                         quota: pal.signals.quota, engaged: b.isEngaged(at: now), claimed: b.isClaimed,
+                         busy: pal.signals.work != nil || pal.signals.background || b.hasNews || b.isAsleep)
+        }
+        let held = pals.lazy.compactMap { pal -> MascotCrew.Held? in
+            guard case .live(let b) = pal.phase, b.isHeld else { return nil }
+            return .init(key: pal.key, agent: pal.agent, rect: b.rect)
+        }.first
+        let crewOut = crew.update(crewMembers, held: held, pointer: ptr, now: now,
+                                  frontPid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                  reserved: Set(cues.keys), enabled: interactive && pals.count >= 2)
+        if let started = crewOut.started { dragLog.notice("crew \(started, privacy: .public)") }
         for pal in pals {
-            step(pal, cue: cues[pal.key], now: now, dt: dt, ptr: ptr, interactive: interactive, space: space)
+            pal.crewProps = crewOut.props[pal.key] ?? []
+            pal.peerBar = crewOut.peerBars.contains(pal.key)
+            step(pal, cue: cues[pal.key] ?? crewOut.cues[pal.key], now: now, dt: dt, ptr: ptr, interactive: interactive, space: space)
         }
         let done = pals.filter(\.finished)
         if !done.isEmpty {
@@ -462,10 +494,11 @@ final class DragOutDirector {
                 : phys
             let modeBefore = beh.modeName
             beh.feed(signals: pal.signals, now: now)
+            beh.setPeerBar(pal.peerBar)
             let (raw, events) = beh.tick(now: now, dt: CGFloat(dt), pointer: ptr, world: stepWorld,
                                          island: island, interactive: interactive || wasHeld, ensembleCue: cue,
                                          allowSoloReach: !ensemble.groupGestureMembers.contains(pal.key))
-            pal.fx.sync(beh.props)
+            pal.fx.sync(beh.props + pal.crewProps)
             if beh.modeName != modeBefore {
                 dragLog.info("act \(pal.agent.rawValue, privacy: .public) \(modeBefore, privacy: .public) → \(beh.modeName, privacy: .public) energy=\(String(describing: pal.signals.energy), privacy: .public) work=\(String(describing: pal.signals.work), privacy: .public)")
             }
@@ -478,6 +511,7 @@ final class DragOutDirector {
                     pal.starsOn = false
                     pal.fx.setStars(above: nil)
                 case .note(let s): if s.hasPrefix("exitedTop") { exitedTop = true }
+                case .goHome: break
                 }
             }
             if wasHeld {
@@ -695,7 +729,7 @@ final class DragOutDirector {
             case .starsOff:
                 pal.starsOn = false
                 pal.fx.setStars(above: nil)
-            case .note: break
+            case .note, .goHome: break
             }
         }
         pal.phase = .live(beh)
@@ -722,6 +756,9 @@ private final class FreePal {
     var ride = WindowRide()
     var starsOn = false
     var signals = OutingSignals()
+    /// 和别的几只一起演时，挂在它身上画的道具（飞着的球、递过去的电）；搭档被认领时它也亮额度条。
+    var crewProps: [StageProp] = []
+    var peerBar = false
     let bornAt: Double
     var releasedAt: Double?
     /// 拎着走时指针的轨迹（舞台坐标），松手时用它算手甩出去的速度（行为里的速度已经过缩放和一步物理）。

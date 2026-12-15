@@ -114,7 +114,10 @@ final class SessionStore: ObservableObject {
     /// 把回答写回等着的钩子；返回 false 表示钩子已经不在了（那家 AI 自己处理掉了，或者超时），没送到。
     var onSendReply: ((String, [String: Any]) -> Bool)?
     /// 任务完成庆祝回调（供出走导演触发周边庆祝出走）。
-    var onTaskCelebrated: ((AgentKind) -> Void)?
+    /// 完成庆祝之后：第二个参数 = 跑了 10 分钟以上、你此刻又不在那个会话（S3 叼纸条出来）。
+    var onTaskCelebrated: ((AgentKind, Bool) -> Void)?
+    /// 吉祥物在岛外时它那家提交了（S4 掉金币）。
+    var onOutsideCommit: ((AgentKind, String) -> Void)?
     /// 这家的吉祥物现在在岛外吗（自动出岛或被拖出去）。
     var isOutside: ((AgentKind) -> Bool)?
     /// 它在岛外时，它那家的推送、开工交给岛外那只演，岛上不弹（弹了会把它叫回来）。
@@ -635,7 +638,11 @@ final class SessionStore: ObservableObject {
     /// git push / commit / 计划打勾这些小动画。
     private func fireToolKind(_ kind: String?, key: String, agent: AgentKind, session sess: PalSession) {
         if kind == "push" { enqueue(Burst(kind: .push, agent: agent, title: L("正在推送代码", "Pushing to remote"), subtitle: "「\(titleFor(key))」", duration: 2.8, sourceSession: sess)) }
-        if kind == "commit" { pop(key, .commit); if !sess.isDemo { MascotDirector.shared.noteCommit(agent) } }
+        if kind == "commit" {
+            // 它在外面：金币掉在它脚边（S4），岛上那只不在就不在岛上冒
+            if isOutside?(agent) == true { onOutsideCommit?(agent, key) } else { pop(key, .commit) }
+            if !sess.isDemo { MascotDirector.shared.noteCommit(agent) }
+        }
         if kind == "step" { pop(key, .step) }
     }
 
@@ -1639,7 +1646,12 @@ final class SessionStore: ObservableObject {
                       subtitle: L("「\(clip(title, 12))」· 用时 \(durationText(elapsed))", "“\(clip(title, 14))” · \(durationText(elapsed))"), duration: 4.2, sourceSession: s))
         if !s.isDemo {
             MascotDirector.shared.noteFinish()
-            onTaskCelebrated?(agent)
+            var viewing = false
+            if let front = NSWorkspace.shared.frontmostApplication {
+                if let bundle = s.hostBundleId, !bundle.isEmpty { viewing = front.bundleIdentifier == bundle }
+                else if let pid = s.hostPid { viewing = front.processIdentifier == pid }
+            }
+            onTaskCelebrated?(agent, elapsed >= 600 && !viewing)
         }
         if settings.sound { NSSound(named: "Glass")?.play() }
     }
@@ -1676,7 +1688,7 @@ final class SessionStore: ObservableObject {
             if [.hello,.done,.started,.push,.compacting,.archived,.restored,.deleted].contains(b.kind) { return }
             if settings.privateDisplay && b.kind != .error && b.kind != .waiting { return }
         }
-        if [.push, .started].contains(b.kind), isOutside?(b.agent) == true {
+        if [.push, .started, .compacting].contains(b.kind), isOutside?(b.agent) == true {
             onOutsideBurst?(b)
             return
         }

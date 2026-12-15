@@ -17,6 +17,18 @@ final class OutingStayTests: XCTestCase {
         return EscapeScript.perimeter(agent: agent, start: start, world: world, options: o)
     }
 
+    /// 满屏出岛演完转自由活动：半路停下干活时，停留按设置算，不按巡逻剩下的几秒（「不限时」时 6 秒就回岛的问题）。
+    func testOnlyFullScreenAndKnockHandOverTheStayToLiveMode() {
+        var o = EscapeScript.Options()
+        o.staySeconds = .infinity
+        for agent in AgentKind.allCases {
+            XCTAssertTrue(EscapeScript.fullScreen(agent: agent, start: start, world: world, options: o).handsOverToLive, "\(agent)")
+            XCTAssertTrue(EscapeScript.knock(agent: agent, start: start, target: CGPoint(x: 900, y: 400), options: o).handsOverToLive, "\(agent)")
+            XCTAssertFalse(perimeter(agent, stay: .infinity).handsOverToLive, "\(agent)")
+            XCTAssertFalse(perimeter(agent, stay: 30).handsOverToLive, "\(agent)")
+        }
+    }
+
     func testStopsRunFromAutoToUnlimited() {
         let stops = Settings.outingStayStops
         XCTAssertEqual(stops.first, 0)

@@ -87,6 +87,9 @@ struct Timeline: Equatable {
 
     var duration: Double { (keys.last?.t ?? 0) + loopShift }
 
+    /// 这条时间线演完会转成自由活动（满屏出岛、敲门）：停留时间从那时按设置算，巡逻剩多少不算数。
+    var handsOverToLive: Bool { cues.contains { if case .enterLive = $0.cue { return true }; return false } }
+
     /// 播放时间 → 关键帧时间。
     func keyTime(_ time: Double) -> Double {
         guard let l = loop, time > l.start, l.end - l.start > 1e-6 else { return time }
@@ -433,5 +436,52 @@ enum EscapeScript {
         b.cue(.mark("ground-land"))
         b.cue(.enterLive(seconds: 5.0))
         return b.build()
+    }
+
+    /// S1 等你很久：从岛上直奔那个会话所在窗口的上沿（中间偏右），落稳后转自由活动去敲门。
+    /// 螃蟹大跳过去；机器人原地闪掉、在窗口上沿闪出来；四角星拖着尾巴飘过去。
+    static func knock(agent: AgentKind, start: CGPoint, target: CGPoint, options o: Options = Options()) -> Timeline {
+        let bodyH = PalFrame.bodySize(agent: agent, cell: o.stageCell).height
+        let gravity: CGFloat = (agent == .antigravity) ? 1050 : o.gravity
+        var b = TimelineBuilder(at: start, cell: o.islandCell, opacity: 1, outlined: false, gravity: gravity)
+        b.hold(0.05, motion: .frozenStand, outlined: false)
+        b.cue(.mark("appear"))
+        if agent == .codex, StageSpriteCache.stageClip(for: .codex, path: "stage.teleportOut") != nil,
+           StageSpriteCache.stageClip(for: .codex, path: "stage.teleportIn") != nil {
+            let outD = min(0.55, StageSpriteCache.clipDuration(for: .codex, path: "stage.teleportOut") ?? 0.35)
+            let inD = min(0.55, StageSpriteCache.clipDuration(for: .codex, path: "stage.teleportIn") ?? 0.35)
+            b.hold(outD, motion: .clip(path: "stage.teleportOut"), outlined: true)
+            b.teleport(to: target, cell: o.stageCell, outlined: true)
+            b.hold(inD, motion: .clip(path: "stage.teleportIn"), outlined: true)
+        } else if agent == .antigravity, StageSpriteCache.stageClip(for: .antigravity, path: "stage.drift") != nil {
+            let d = min(1.6, max(0.8, Double(hypot(target.x - start.x, target.y - start.y) / 420)))
+            b.move(to: target, d: d, ease: .easeInOut, motion: .clip(path: "stage.drift"), cell: o.stageCell, outlined: true)
+        } else {
+            if agent == .claude { b.squash(0.16, sx: 1.28, sy: 0.66, ease: .easeOut, outlined: true) }
+            b.hop(to: target, rise: min(10, max(2, start.y - bodyH - 2)), cell: o.stageCell, outlined: true)
+            b.land(agent: agent)
+        }
+        b.cue(.mark("knock-land"))
+        b.cue(.enterLive(seconds: 5.0))
+        return b.build()
+    }
+
+    /// S1 落脚点：那个 App 在这块屏上只有一个窗口露着上沿、不是贴顶最大化，就落在它上沿中间偏右，
+    /// 离左边的红绿灯和右边的按钮都远。认不准（好几个窗口、全被挡住、在别的桌面）就返回 nil，照旧在岛边转一圈。
+    static func knockSpot(world: World, pids: Set<pid_t>, safeTop: CGFloat, halfWidth: CGFloat) -> CGPoint? {
+        guard !pids.isEmpty else { return nil }
+        let mine = world.windowLedges.filter {
+            if case .windowTop(_, let pid) = $0.kind { return pids.contains(pid) }
+            return false
+        }
+        let ids = Set(mine.compactMap { l -> CGWindowID? in
+            if case .windowTop(let id, _) = l.kind { return id }
+            return nil
+        })
+        guard ids.count == 1, let id = ids.first, let frame = world.windowFrames[id], frame.minY > safeTop + 24,
+              let l = mine.max(by: { $0.width < $1.width }), l.width >= 120 else { return nil }
+        let x = min(max(frame.minX + frame.width * 0.62, l.x0 + max(halfWidth + 8, 90)), l.x1 - halfWidth - 40)
+        guard l.contains(x: x) else { return nil }
+        return CGPoint(x: x, y: l.y)
     }
 }

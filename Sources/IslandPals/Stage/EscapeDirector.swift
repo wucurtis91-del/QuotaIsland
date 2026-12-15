@@ -43,6 +43,15 @@ final class EscapeDirector {
         case fullScreen
     }
 
+    /// 这一趟出来干什么（分镜 v2 第二批）。roam = 平常的巡逻。
+    enum OutingPlan: Equatable {
+        case roam
+        /// S1 去敲那个会话所在的窗口；pids：那个 App 的进程。
+        case knock(key: String, pids: Set<pid_t>)
+        /// S3 长任务完成，叼一张纸条出来。
+        case note
+    }
+
     // 冷却与概率参数（与交接文档第 3 节一致）
     static let startupGraceSeconds: Double = 60.0
     static let perimeterCooldownSeconds: Double = 12.0 * 60.0        // 12 分钟
@@ -68,7 +77,7 @@ final class EscapeDirector {
     // 事件触发跟踪
     private var lastQuotaSnapshot: [String: (remaining: Double, resetsAt: Date?)] = [:]
     private var triggeredWaitingKeys: [String: Date] = [:]
-    private var pendingCelebration: (agent: AgentKind, expiresAt: Double)?
+    private var pendingCelebration: (agent: AgentKind, expiresAt: Double, note: Bool)?
 
     // 出岛定时器仅在自动出岛开启时运行；快速检查仅在角色出岛期间运行。
     private var outingTimer: DispatchSourceTimer?
@@ -171,32 +180,45 @@ final class EscapeDirector {
     }
 
     /// 任务完成庆祝事件：若岛正在播 burst，先记一个短窗口，回到收起态后尝试触发周边出走。
-    func noteTaskCompleted(agent: AgentKind) {
+    /// `note`：跑了 10 分钟以上、你此刻又不在那个会话（S3 叼纸条出来）。
+    func noteTaskCompleted(agent: AgentKind, note: Bool = false) {
         guard isFeatureAllowed else { return }
         let now = CACurrentMediaTime()
-        pendingCelebration = (agent: agent, expiresAt: now + 8.0)
+        pendingCelebration = (agent: agent, expiresAt: now + 8.0, note: note)
         tryConsumePendingCelebration()
+    }
+
+    /// S4 它在外面时它那家提交了：脚边掉一枚金币。
+    func noteCommit(agent: AgentKind) {
+        guard let cur = active, cur.agent == agent,
+              case .live(var behavior, let enteredAt, let minStay, let maxStay, let starsOn) = cur.phase else { return }
+        let events = behavior.noteCommit(now: CACurrentMediaTime())
+        outingLog.notice("commit outside \(agent.rawValue, privacy: .public) coin=\(!events.isEmpty) today=\(OutingMemory.coinsToday(agent))")
+        for e in events {
+            if case .fx(let kind, let at) = e { cur.fx.emit(kind, at: at, cell: behavior.cfg.cell) }
+        }
+        cur.phase = .live(behavior: behavior, enteredAt: enteredAt, minStay: minStay, maxStay: maxStay, starsOn: starsOn)
     }
 
     /// 岛状态回到收起态时可由宿主通知，尝试消费未过期的事件触发。
     /// 正在岛外的那一家（自动出岛一次只有一只）。
     var outsideAgent: AgentKind? { active?.agent }
 
-    /// 它在外面时它那家推送了：不把它叫回来，由它在原地演小火箭；巡逻途中站在平台上才演，不然就算了。
+    /// 它在外面时它那家推送了（S4）、在压缩上下文（S23）：不把它叫回来，由它在原地演；巡逻途中站在平台上才演，不然就算了。
     func perform(_ b: Burst) {
-        guard b.kind == .push, let cur = active, cur.agent == b.agent else { return }
+        guard b.kind == .push || b.kind == .compacting, let cur = active, cur.agent == b.agent else { return }
         let now = CACurrentMediaTime()
         switch cur.phase {
         case .live(var behavior, let enteredAt, let minStay, let maxStay, let starsOn):
-            outingLog.notice("push outside \(cur.agent.rawValue, privacy: .public)")
-            behavior.perform("burst.push", now: now)
+            outingLog.notice("\(b.kind == .push ? "push" : "compacting", privacy: .public) outside \(cur.agent.rawValue, privacy: .public)")
+            if b.kind == .push { behavior.launch(now: now) } else { behavior.noteCompacting(now: now) }
             cur.phase = .live(behavior: behavior, enteredAt: enteredAt, minStay: minStay, maxStay: maxStay, starsOn: starsOn)
         case .script(let start, _, _):
             let pos = cur.lastRenderedFrame.pos
             guard standingLedge(cur: cur, at: pos) != nil else { return }
             let remaining = cur.timeline.duration - (now - start)
             enterLiveMode(cur: cur, at: pos, cell: max(2.5, cur.lastRenderedFrame.cell), now: now, minStay: 8,
-                          stayOverride: remaining.isFinite ? max(6, remaining) : .infinity)
+                          stayOverride: cur.timeline.handsOverToLive ? nil : (remaining.isFinite ? max(6, remaining) : .infinity))
             perform(b)
         default:
             break
@@ -226,10 +248,18 @@ final class EscapeDirector {
             return
         }
 
-        // 1. 事件触发：有会话等你很久没人理（≥ 3 分钟），受 6 分钟周边冷却约束
-        if let waitAgent = longWaitingAgent() {
+        // 1. 事件触发：有会话等你很久没人理（≥ 3 分钟），受 6 分钟周边冷却约束。
+        // S1：允许满屏、等的那家的吉祥物在岛上、认得出是哪个 App：只派它去敲那个窗口（不让别家顶替）；
+        // 认不准窗口时到了开场再退回老样子（在岛边转一圈）
+        if let waiting = longWaitingSession() {
             if now - lastPerimeterAt >= Self.eventPerimeterCooldownSeconds {
-                let chosen = host.mascotBox(for: waitAgent) != nil ? waitAgent : host.candidateEscapeAgent()
+                let pids = Self.hostPids(waiting)
+                if Settings.shared.stageEscapeMode == .fullScreen, !pids.isEmpty, host.mascotBox(for: waiting.agent) != nil {
+                    beginEvaluation(agent: waiting.agent, tier: .fullScreen, isEventTrigger: true,
+                                    plan: .knock(key: waiting.key, pids: pids))
+                    return
+                }
+                let chosen = host.mascotBox(for: waiting.agent) != nil ? waiting.agent : host.candidateEscapeAgent()
                 if let chosen {
                     beginEvaluation(agent: chosen, tier: .perimeter, isEventTrigger: true)
                     return
@@ -474,10 +504,10 @@ final class EscapeDirector {
         }
         guard let host, host.canStartEscape else { return }
         pendingCelebration = nil
-        triggerEventPerimeter(agent: pending.agent)
+        triggerEventPerimeter(agent: pending.agent, note: pending.note)
     }
 
-    private func triggerEventPerimeter(agent: AgentKind) {
+    private func triggerEventPerimeter(agent: AgentKind, note: Bool = false) {
         let now = CACurrentMediaTime()
         guard isFeatureAllowed, Settings.shared.outingIntervalMinutes == 0,
               now - launchTime >= Self.startupGraceSeconds,
@@ -492,7 +522,35 @@ final class EscapeDirector {
         } else {
             return
         }
+        // S3：允许满屏时叼着纸条出来，放在最近的落脚处
+        if note, chosen == agent, Settings.shared.stageEscapeMode == .fullScreen {
+            beginEvaluation(agent: chosen, tier: .fullScreen, isEventTrigger: true, plan: .note)
+            return
+        }
         beginEvaluation(agent: chosen, tier: .perimeter, isEventTrigger: true)
+    }
+
+    /// 那个会话所在的 App 的进程：优先用钩子报来的宿主进程，没有就按 App 的包名找。
+    static func hostPids(_ s: PalSession) -> Set<pid_t> {
+        if let pid = s.hostPid, pid > 1 { return [pid] }
+        guard let bundle = s.hostBundleId, !bundle.isEmpty else { return [] }
+        return Set(NSRunningApplication.runningApplications(withBundleIdentifier: bundle).map(\.processIdentifier))
+    }
+
+    private func longWaitingSession() -> PalSession? {
+        guard let store else { return nil }
+        let now = Date()
+        let activeKeys = Set(store.visibleSessions.map(\.key))
+        triggeredWaitingKeys = triggeredWaitingKeys.filter { activeKeys.contains($0.key) }
+        for s in store.visibleSessions where !s.isDemo && s.waiting {
+            if now.timeIntervalSince(s.activityAt) >= Self.waitingTriggerThresholdSeconds {
+                if triggeredWaitingKeys[s.key] != s.activityAt {
+                    triggeredWaitingKeys[s.key] = s.activityAt
+                    return s
+                }
+            }
+        }
+        return nil
     }
 
     private func longWaitingAgent() -> AgentKind? {
@@ -513,7 +571,7 @@ final class EscapeDirector {
 
     // MARK: - 后台礼仪检查与启动
 
-    private func beginEvaluation(agent: AgentKind, tier: OutingTier, isEventTrigger: Bool) {
+    private func beginEvaluation(agent: AgentKind, tier: OutingTier, isEventTrigger: Bool, plan: OutingPlan = .roam) {
         guard !isOut, !evaluating, let host, host.canStartEscape else { return }
         guard let box = host.mascotBox(for: agent),
               let screen = StageSpace.screen(for: box.displayID) else { return }
@@ -550,14 +608,15 @@ final class EscapeDirector {
                     world: world,
                     expectedDisplayID: expectedDisplayID,
                     generation: gen,
-                    isDemo: false
+                    isDemo: false,
+                    plan: plan
                 )
             }
         }
     }
 
     private func startOuting(agent: AgentKind, tier: OutingTier, isEventTrigger: Bool, world: World,
-                             expectedDisplayID: CGDirectDisplayID, generation: Int, isDemo: Bool) {
+                             expectedDisplayID: CGDirectDisplayID, generation: Int, isDemo: Bool, plan: OutingPlan = .roam) {
         let now = CACurrentMediaTime()
         guard abortGeneration == generation, !isOut, let host, host.canStartEscape else { return }
         if isDemo {
@@ -566,7 +625,8 @@ final class EscapeDirector {
             guard isFeatureAllowed else { return }
             if tier == .fullScreen {
                 guard Settings.shared.stageEscapeMode == .fullScreen else { return }
-                if Settings.shared.outingIntervalMinutes == 0,
+                // 敲窗口、送纸条是事件出岛，不占满屏巡游每小时一次的名额
+                if plan == .roam, Settings.shared.outingIntervalMinutes == 0,
                    now - lastFullScreenAt < Self.fullScreenCooldownSeconds { return }
             }
         }
@@ -596,8 +656,25 @@ final class EscapeDirector {
                 return
             }
 
+            // S1 落脚点：认不准那个窗口就退回老样子，在岛边转一圈
+            var tier = tier
+            var plan = plan
+            var knockSpot: CGPoint?
+            if case .knock(_, let pids) = plan {
+                let space = StageSpace(screen: screen)
+                knockSpot = EscapeScript.knockSpot(world: world, pids: pids, safeTop: space.safeTop,
+                                                   halfWidth: PalFrame.bodySize(agent: agent, cell: 3).width / 2)
+                if knockSpot == nil {
+                    outingLog.notice("knock: window not found, walk the island instead")
+                    plan = .roam
+                    tier = .perimeter
+                }
+            }
+
             // 记录冷却（不重试、不补演；演示出岛不消耗、不重置冷却）
-            if !isDemo {
+            if !isDemo, plan != .roam {
+                self.lastPerimeterAt = CACurrentMediaTime()
+            } else if !isDemo {
                 let launchNow = CACurrentMediaTime()
                 switch tier {
                 case .perimeter:
@@ -625,9 +702,14 @@ final class EscapeDirector {
             opts.stageCell = 3.0
             opts.staySeconds = Settings.shared.outingStayLimit ?? 0
             if energy == .tired { opts.walkSpeed *= 0.6 }
-            let timeline: Timeline = (tier == .perimeter)
-                ? EscapeScript.perimeter(agent: agent, start: islandFeet, world: world, options: opts)
-                : EscapeScript.fullScreen(agent: agent, start: islandFeet, world: world, options: opts)
+            let timeline: Timeline
+            if let spot = knockSpot {
+                timeline = EscapeScript.knock(agent: agent, start: islandFeet, target: spot, options: opts)
+            } else if tier == .perimeter {
+                timeline = EscapeScript.perimeter(agent: agent, start: islandFeet, world: world, options: opts)
+            } else {
+                timeline = EscapeScript.fullScreen(agent: agent, start: islandFeet, world: world, options: opts)
+            }
 
             stage.open()
             guard let root = stage.root else {
@@ -669,12 +751,13 @@ final class EscapeDirector {
                 timeline: timeline,
                 lastRenderedFrame: initialFrame
             )
+            outing.plan = plan
 
             hit.onInput = { [weak self] input in
                 self?.handleHitInput(input)
             }
 
-            outingLog.notice("start \(agent.rawValue, privacy: .public) tier=\(tier == .perimeter ? "perimeter" : "fullScreen", privacy: .public) demo=\(isDemo) stay=\(Settings.shared.outingStaySeconds)")
+            outingLog.notice("start \(agent.rawValue, privacy: .public) tier=\(tier == .perimeter ? "perimeter" : "fullScreen", privacy: .public) plan=\(String(describing: plan).prefix(5), privacy: .public) demo=\(isDemo) stay=\(Settings.shared.outingStaySeconds)")
             self.active = outing
             self.attachActiveObserver()
             self.startQuickCheckTimer()
@@ -737,7 +820,9 @@ final class EscapeDirector {
         let interactive = Settings.shared.mouseInteractionEnabled
         if now >= cur.nextSignals {
             cur.nextSignals = now + 0.25
-            cur.signals = host?.outingSignals(for: cur.agent, key: nil) ?? OutingSignals()
+            var key: String?
+            if case .knock(let k, _) = cur.plan { key = k }
+            cur.signals = host?.outingSignals(for: cur.agent, key: key) ?? OutingSignals()
         }
 
         switch cur.phase {
@@ -779,7 +864,7 @@ final class EscapeDirector {
                 case .lookAtPointer(let on):
                     lookAtPointer = on
                 case .enterLive(let staySeconds):
-                    enterLiveMode(cur: cur, at: sample.pos, cell: sample.cell, now: now, minStay: staySeconds)
+                    enterLiveMode(cur: cur, at: sample.pos, cell: sample.cell, now: now, minStay: staySeconds, atPlanSpot: true)
                     return
                 case .mark:
                     break
@@ -833,11 +918,12 @@ final class EscapeDirector {
             let moments = cur.scriptMind.update(cur.signals, now: now)
             let wants = cur.scriptMind.shownWork != nil || cur.signals.background
                 || moments.contains { if case .planStep = $0 { return true }; return $0 == .refreshed }
+                || (cur.plan == .note && !cur.planApplied)
             if wants, t >= 0.25, sample.outlined, standingLedge(cur: cur, at: sample.pos) != nil {
                 outingLog.notice("script→live \(cur.agent.rawValue, privacy: .public) work=\(String(describing: cur.scriptMind.shownWork), privacy: .public) bg=\(cur.signals.background) moments=\(moments.count)")
                 let remaining = cur.timeline.duration - t
                 enterLiveMode(cur: cur, at: sample.pos, cell: max(2.5, sample.cell), now: now, minStay: 8,
-                              stayOverride: remaining.isFinite ? max(6, remaining) : .infinity, moments: moments)
+                              stayOverride: cur.timeline.handsOverToLive ? nil : (remaining.isFinite ? max(6, remaining) : .infinity), moments: moments)
                 return
             }
 
@@ -881,6 +967,7 @@ final class EscapeDirector {
             if behavior.modeName != modeBefore {
                 outingLog.info("act \(cur.agent.rawValue, privacy: .public) \(modeBefore, privacy: .public) → \(behavior.modeName, privacy: .public) energy=\(String(describing: cur.signals.energy), privacy: .public)")
             }
+            var wantsHome = false
             for e in events {
                 switch e {
                 case .fx(let kind, let at):
@@ -892,6 +979,8 @@ final class EscapeDirector {
                     cur.fx.setStars(above: nil)
                 case .note:
                     break
+                case .goHome:
+                    wantsHome = true
                 }
             }
             cur.actor.apply(frame, space: cur.space)
@@ -911,8 +1000,15 @@ final class EscapeDirector {
 
             let elapsed = now - enteredAt
             let idleAfterInteract = now - behavior.lastInteractionTime
+            // S5 停留时间短：快到点了，你又好一会儿没动，打个哈欠再回岛
+            if !behavior.cfg.canNap, minStay.isFinite, minStay > 6, elapsed >= minStay - 2.4, elapsed < minStay,
+               cur.signals.idle >= 60, !cur.yawned {
+                cur.yawned = true
+                behavior.yawnThenHome(now: now)
+            }
             let shouldReturn = (elapsed >= minStay && idleAfterInteract >= 3.5 && behavior.canGoHome && !behavior.pointerOnIt)
                 || (elapsed >= maxStay && !behavior.isHeld && (!behavior.isAirborne || elapsed >= maxStay + 5.0))
+                || (wantsHome && !behavior.isHeld && !behavior.isAirborne)
             if shouldReturn {
                 cur.fx.setStars(above: nil)
                 behavior.play.cancel()
@@ -994,7 +1090,7 @@ final class EscapeDirector {
                 case .starsOff:
                     starsOn = false
                     cur.fx.setStars(above: nil)
-                case .note:
+                case .note, .goHome:
                     break
                 }
             }
@@ -1013,8 +1109,11 @@ final class EscapeDirector {
     /// `stayOverride`：从脚本巡逻途中切过来时还剩多久（不把停留时间从头再算一遍）。
     /// `moments`：触发切换的那几下，交给自由活动接着演。
     private func enterLiveMode(cur: ActiveOuting, at pos: CGPoint, cell: CGFloat, now: Double, minStay: Double,
-                               pointerInside: Bool = false, stayOverride: Double? = nil, moments: [OutingMoment] = []) {
-        let cfg = PalBehavior.Config(agent: cur.agent, cell: cell)
+                               pointerInside: Bool = false, stayOverride: Double? = nil, moments: [OutingMoment] = [],
+                               atPlanSpot: Bool = false) {
+        var cfg = PalBehavior.Config(agent: cur.agent, cell: cell)
+        // S5 停留时间 10 分钟以上或不限时，你走开了它才睡
+        cfg.canNap = (Settings.shared.outingStayLimit ?? 0) >= 600
         let nearest = cur.phys.ledges.first { abs($0.y - pos.y) <= 4 && pos.x >= $0.x0 - cfg.physics.halfWidth && pos.x <= $0.x1 + cfg.physics.halfWidth }
         let body: PalBody = nearest.map { PalBody.standing(on: $0, x: pos.x) }
             ?? PalBody(pos: pos, vel: .zero, grounded: false, ledge: nil, bounces: 0)
@@ -1024,6 +1123,28 @@ final class EscapeDirector {
         for m in moments where m != .backgroundOn && m != .backgroundOff {
             if case .work = m { continue }
             behavior.queue(m)
+        }
+        // 这一趟的事：到了窗口上沿敲门（被你中途叫住就不敲了）；纸条在哪落脚都放
+        if !cur.planApplied {
+            switch cur.plan {
+            case .knock where atPlanSpot:
+                cur.planApplied = true
+                behavior.planKnock(now: now)
+                outingLog.notice("knock \(cur.agent.rawValue, privacy: .public)")
+                // 自动停留时多待一会儿：90 秒后还要再轻敲一下
+                let stay = Settings.shared.outingStayLimit ?? 150
+                cur.phase = .live(behavior: behavior, enteredAt: now, minStay: stay, maxStay: stay + 5, starsOn: false)
+                return
+            case .note where behavior.isGrounded:
+                cur.planApplied = true
+                behavior.planNote(now: now)
+                outingLog.notice("note \(cur.agent.rawValue, privacy: .public)")
+                // 纸条最多放 15 秒，不跟停留时间走
+                cur.phase = .live(behavior: behavior, enteredAt: now, minStay: 16, maxStay: 21, starsOn: false)
+                return
+            default:
+                break
+            }
         }
         if let left = stayOverride, Settings.shared.outingStayLimit != nil {
             cur.phase = .live(behavior: behavior, enteredAt: now, minStay: left, maxStay: left + 5, starsOn: false)
@@ -1140,6 +1261,10 @@ private final class ActiveOuting {
     var signals = OutingSignals()
     var nextSignals: Double = 0
     var scriptMind = OutingMind()
+    /// 这一趟出来干什么（敲门、送纸条），办过没有；短停留打过哈欠没有。
+    var plan: EscapeDirector.OutingPlan = .roam
+    var planApplied = false
+    var yawned = false
     var world: World
     var phys: PhysicsWorld
     var islandFeet: CGPoint

@@ -362,8 +362,12 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             // 从菜单栏点开时，给鼠标留出移到面板的时间。只有图钉按钮能固定面板。
             self.handlePointerEvent(leaveDelay: 1.5)
         }
-        store.onTaskCelebrated = { [weak director] agent in
-            director?.noteTaskCompleted(agent: agent)
+        store.onTaskCelebrated = { [weak director] agent, note in
+            director?.noteTaskCompleted(agent: agent, note: note)
+        }
+        store.onOutsideCommit = { [weak self] agent, key in
+            self?.escapeDirector?.noteCommit(agent: agent)
+            self?.dragOut?.noteCommit(agent: agent, key: key)
         }
     }
 
@@ -1157,8 +1161,10 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
 
     func outingSignals(for agent: AgentKind, key: String?) -> OutingSignals {
         let hub = MonitorHub.shared
-        return OutingSignals.derive(agent: agent, key: key, sessions: store.visibleSessions,
-                                    mood: hub.mood(for: agent), quota: hub.ringQuota(for: agent), now: Date())
+        var s = OutingSignals.derive(agent: agent, key: key, sessions: store.visibleSessions,
+                                     mood: hub.mood(for: agent), quota: hub.ringQuota(for: agent), now: Date())
+        s.idle = Etiquette.secondsSinceAnyInput()
+        return s
     }
 
     // MARK: IslandMascotHost（供 EscapeDirector 读写岛内实测坐标与交接）

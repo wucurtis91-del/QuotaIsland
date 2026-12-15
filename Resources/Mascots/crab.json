@@ -26131,6 +26131,1131 @@
      ]
     }
    ]
+  },
+  "s2_watchUp": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "look_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "tip_claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "look_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "tip_claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_sleep": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -4,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_zz",
+       "dx": 4,
+       "dy": 8
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_zz",
+       "dx": 4,
+       "dy": 8
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_zz",
+       "dx": 5,
+       "dy": 10
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_zz",
+       "dx": 5,
+       "dy": 10
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_wake": {
+   "loop": false,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "tuck_peek",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 50,
+     "layers": [
+      {
+       "pose": "tuck_peek",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "tuck",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "tuck_peek",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "crab_blink",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "crab",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_yawn": {
+   "loop": false,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "droop",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "puff",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "puff",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "droop",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "crab_blink",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "crab",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_squash": {
+   "loop": false,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -6,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "crouch",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 167,
+     "layers": [
+      {
+       "pose": "leap",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "squashed",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "flop",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "crab",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_stamp": {
+   "loop": false,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "claws_open",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "slam_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "stamp_hi",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 150,
+     "layers": [
+      {
+       "pose": "claws_open",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "crab",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_tide": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "tiptoe_look_l",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "tiptoe_look_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "tiptoe",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "crab_blink",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_relieved": {
+   "loop": false,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "droop",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "crab_blink",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "happy",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 67,
+     "layers": [
+      {
+       "pose": "happy",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 150,
+     "layers": [
+      {
+       "pose": "crab",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_note": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "sit",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "sit",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 67,
+     "layers": [
+      {
+       "pose": "sit",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "sit_glance_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 67,
+     "layers": [
+      {
+       "pose": "sit_glance_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "sit",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_throw": {
+   "loop": false,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    6
+   ],
+   "frames": [
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "windup_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "pull_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "claws_open",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "crab",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_catch": {
+   "loop": false,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 150,
+     "layers": [
+      {
+       "pose": "claws_open",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 133,
+     "layers": [
+      {
+       "pose": "crab",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_give": {
+   "loop": false,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "claws_open_flash",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      },
+      {
+       "pose": "prop_spark",
+       "dx": 0,
+       "dy": 10
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 150,
+     "layers": [
+      {
+       "pose": "crab",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_droop": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "worn",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "worn",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "droop",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 67,
+     "layers": [
+      {
+       "pose": "droop",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_perk": {
+   "loop": false,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 117,
+     "layers": [
+      {
+       "pose": "surprised",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "happy",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 67,
+     "layers": [
+      {
+       "pose": "happy",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 150,
+     "layers": [
+      {
+       "pose": "crab",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_sitRow": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "sit",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "sit",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 200,
+     "layers": [
+      {
+       "pose": "sit",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "sit_glance_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 67,
+     "layers": [
+      {
+       "pose": "sit_glance_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "sit",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "sit",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 50,
+     "layers": [
+      {
+       "pose": "sit",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_lean": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 500,
+     "layers": [
+      {
+       "pose": "lean_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 100,
+     "layers": [
+      {
+       "pose": "lean_r",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
+  },
+  "s2_mimic": {
+   "loop": true,
+   "where": "stage",
+   "roam": 0,
+   "extent": [
+    -5,
+    5
+   ],
+   "frames": [
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 50,
+     "layers": [
+      {
+       "pose": "claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "tip_claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 50,
+     "layers": [
+      {
+       "pose": "tip_claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 333,
+     "layers": [
+      {
+       "pose": "claw_r_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 67,
+     "layers": [
+      {
+       "pose": "claw_r_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 250,
+     "layers": [
+      {
+       "pose": "tip_claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    },
+    {
+     "ms": 50,
+     "layers": [
+      {
+       "pose": "tip_claws_up",
+       "dx": 0,
+       "dy": 0,
+       "role": "body"
+      }
+     ]
+    }
+   ]
   }
  },
  "bindings": {
@@ -26393,7 +27518,25 @@
    "brace": "play_brace",
    "edgeSit": "s_edge_sit",
    "edgeTuck": "s_edge_tuck",
-   "nightShift": "s_night"
+   "nightShift": "s_night",
+   "watchUp": "s2_watchUp",
+   "sleep": "s2_sleep",
+   "wake": "s2_wake",
+   "yawn": "s2_yawn",
+   "squash": "s2_squash",
+   "stamp": "s2_stamp",
+   "tide": "s2_tide",
+   "relieved": "s2_relieved",
+   "note": "s2_note",
+   "throw": "s2_throw",
+   "catch": "s2_catch",
+   "give": "s2_give",
+   "droop": "s2_droop",
+   "perk": "s2_perk",
+   "sitRow": "s2_sitRow",
+   "lean": "s2_lean",
+   "mimic": "s2_mimic",
+   "knock": "knock_twice"
   },
   "widget": {
    "normal": {

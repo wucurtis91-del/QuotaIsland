@@ -19,6 +19,30 @@ enum PropArt: Hashable {
     case pocket(AgentKind, Int)
     /// S2 累了擦的汗。
     case sweat
+    // 第二批
+    /// S4 小火箭（和岛上同一个，放大到舞台）、金币、头顶一排今天捡的金币（最多 5 枚）。
+    case rocket(flame: Bool)
+    case coin
+    case coinRow(Int)
+    /// S18 一张纸：0 空白正面、1 翻过来、2 盖了章、3 折起来；章是谁家的样子。
+    case paper(AgentKind, Int)
+    /// S18 认领时亮出最近那份交付文件的类型。
+    case fileIcon(OutputKind)
+    /// S23 一摞纸（高度 1…4）、压好的小方块。
+    case stack(Int)
+    case cube(AgentKind)
+    /// S14 脚边的潮水（宽几格、第几帧）、螃蟹垫脚的石头、四角星的倒影水纹。
+    case water(Int, Int)
+    case stone
+    case ripple
+    /// S16 小分身（第几帧）和它抱回来的东西。
+    case clone(AgentKind, Int)
+    case cargo(AgentKind)
+    /// S3 纸条（翘起来 = 展开）。
+    case note(AgentKind, open: Bool)
+    /// S9 抛接的球；S25 递过去的一颗电。
+    case ball(AgentKind)
+    case spark(AgentKind)
 }
 
 struct StageProp: Equatable {
@@ -117,6 +141,119 @@ enum PropImages {
 
         case .sweat:
             return ([".S", "SS", "SS"], ["S": 0x8FC8FF])
+
+        case .rocket(let flame):
+            var rows = ["..R..", ".RRR.", ".WWW.", ".WBW.", ".WWW.", ".WWW.", "RWWWR", "R...R"]
+            rows += flame ? [".YOY.", ".YOY.", "..Y.."] : [".YOY.", "..O..", "....."]
+            return (rows, ["R": 0xE24B4A, "W": 0xF2F2F0, "B": 0x378ADD, "Y": 0xF2C14E, "O": 0xEF7A2F])
+
+        case .coin:
+            return ([".GGG.", "GYYYG", "GYWYG", "GYYYG", ".GGG."], ["G": 0xBA7517, "Y": 0xF2C14E, "W": 0xFFF1C2])
+
+        case .coinRow(let n):
+            let k = max(1, min(5, n))
+            var r0 = "", r1 = "", r2 = "", r3 = ""
+            for i in 0..<k {
+                if i > 0 { r0 += "."; r1 += "."; r2 += "."; r3 += "." }
+                r0 += ".GG."; r1 += "GYWG"; r2 += "GYYG"; r3 += ".GG."
+            }
+            return ([r0, r1, r2, r3], ["G": 0xBA7517, "Y": 0xF2C14E, "W": 0xFFF1C2])
+
+        case .paper(let agent, let stage):
+            let P: [Character: UInt32] = ["E": 0x9A9A96, "W": 0xF5F3EC, "w": 0xDAD7CC, "M": tones(agent).lit, "m": tones(agent).dim]
+            switch stage {
+            case 0: return (["EEEEEEE", "EWWWWWE", "EWWWWWE", "EWWWWWE", "EWWWWWE", "EWWWWWE", "EEEEEEE"], P)
+            case 1: return (["EEEEEEE", "EwwwwwE", "EwwwwwE", "EwwwwwE", "EwwwwwE", "EwwwwwE", "EEEEEEE"], P)
+            case 2:
+                let mark: [String]
+                switch agent {
+                case .claude: mark = ["M.M", ".M.", "M.M"]        // 蟹钳印
+                case .codex: mark = ["MMM", "MmM", "MMM"]         // 方章
+                case .antigravity: mark = [".M.", "MmM", ".M."]   // 四角星水印
+                }
+                return (["EEEEEEE", "EWWWWWE", "EWWWWWE", "EW" + mark[0] + "E", "EW" + mark[1] + "E", "EW" + mark[2] + "E", "EEEEEEE"], P)
+            default: return (["EEEEE", "EWWWE", "EWMWE", "EEEEE"], P)
+            }
+
+        case .fileIcon(let kind):
+            switch kind {
+            case .image:
+                return (["EEEEEEE", "EBBBBYE", "EBBBBBE", "EBGBBBE", "EGGGBGE", "EGGGGGE", "EEEEEEE"],
+                        ["E": 0x9A9A96, "B": 0x8FC8FF, "Y": 0xFAC775, "G": 0x5DCAA5])
+            case .document:
+                return (["EEEEE..", "EWWWWE.", "EWLLWWE", "EWWWWWE", "EWLLLWE", "EWWWWWE", "EEEEEEE"],
+                        ["E": 0x9A9A96, "W": 0xF5F3EC, "L": 0x8A8880])
+            case .code:
+                return (["EEEEEEE", "EKKKKKE", "EKGKKKE", "EKKGKKE", "EKGKGGE", "EKKKKKE", "EEEEEEE"],
+                        ["E": 0x9A9A96, "K": 0x1B1D24, "G": 0x5DCAA5])
+            }
+
+        case .stack(let h):
+            let n = max(1, min(4, h))
+            var rows: [String] = []
+            for i in 0..<n { rows.append(i % 2 == 0 ? "WWWWWW" : ".wwwwW") }
+            rows.append("EEEEEE")
+            return (rows, ["W": 0xF5F3EC, "w": 0xDAD7CC, "E": 0x9A9A96])
+
+        case .cube(let agent):
+            let t = tones(agent)
+            return (["LLL", "LDL", "DDD"], ["L": t.lit, "D": t.dim])
+
+        case .water(let width, let frame):
+            let w = max(3, width)
+            var top = "", body = ""
+            for i in 0..<w {
+                top += (i + frame) % 4 == 0 ? "W" : ((i + frame) % 4 == 2 ? "." : "B")
+                body += "b"
+            }
+            return ([top, body], ["W": 0xDCEBFF, "B": 0x8FC8FF, "b": 0x378ADD])
+
+        case .stone:
+            return ([".GGGG.", "GGGGGG", "dGGGGd"], ["G": 0x9A9A96, "d": 0x5D5E66])
+
+        case .ripple:
+            return (["L.LLL.L", ".LLLLL."], ["L": 0xB7A6F4])
+
+        case .clone(let agent, let frame):
+            switch agent {
+            case .claude:    // 小螃蟹
+                return (frame % 2 == 0 ? ["H...H", "OKOKO", ".o.o."] : ["H...H", "OKOKO", "o...o"],
+                        ["H": 0xF09B7D, "O": 0xD97757, "K": 0x161618, "o": 0xB65B3E])
+            case .codex:     // 小方块无人机
+                return (frame % 2 == 0 ? ["T.T.T", ".BBB.", ".BLB."] : [".T.T.", ".BBB.", ".BLB."],
+                        ["T": 0x93D6FF, "B": 0x38A8FF, "L": 0xFFFFFF])
+            case .antigravity: // 小星芒
+                return (frame % 2 == 0 ? [".Y.", "YWY", ".Y."] : ["Y.Y", ".W.", "Y.Y"], ["Y": 0xB7A6F4, "W": 0xFFFFFF])
+            }
+
+        case .cargo(let agent):
+            switch agent {
+            case .claude: return ([".pp.", "pPPp", "PPPP"], ["p": 0xED93B1, "P": 0xF3EEE3])          // 贝壳
+            case .codex: return (["BBBB", "BLLB", "BBBB", "BDDB"], ["B": 0x1A6FD6, "L": 0xFFFFFF, "D": 0x0A1426]) // 磁盘
+            case .antigravity: return (["..Y", ".YW", "YWY"], ["Y": 0xFAC775, "W": 0xFFFFFF])     // 一只角
+            }
+
+        case .note(let agent, let open):
+            let t = tones(agent)
+            if open {
+                return (["EEEEEEE", "EWWWWWE", "EWWWWME", "EWMWMWE", "EWWMWWE", "EEEEEEE"],
+                        ["E": 0x9A9A96, "W": 0xF5F3EC, "M": t.lit])
+            }
+            return (["EEEEE", "EWWWE", "EWMWE", "EEEEE"], ["E": 0x9A9A96, "W": 0xF5F3EC, "M": t.lit])
+
+        case .ball(let agent):
+            switch agent {
+            case .claude: return (["GG.", "GGG"], ["G": 0x9A9A96])
+            case .codex: return (["BBB", "BLB", "BDB"], ["B": 0x1A6FD6, "L": 0xFFFFFF, "D": 0x0A1426])
+            case .antigravity: return ([".Y.", "YWY", ".Y."], ["Y": 0xFAC775, "W": 0xFFFFFF])
+            }
+
+        case .spark(let agent):
+            switch agent {
+            case .claude: return ([".O.", "OYO", ".O."], ["O": 0xEF7A2F, "Y": 0xFAC775])
+            case .codex: return (["C.C.C"], ["C": 0x5CE1E6])
+            case .antigravity: return (["..W..", ".WYW.", "WYYYW", ".WYW.", "..W.."], ["W": 0xFFFFFF, "Y": 0xB7A6F4])
+            }
         }
     }
 }

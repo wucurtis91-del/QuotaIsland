@@ -56,7 +56,14 @@ final class PalActor {
     }
 }
 
-enum FXKind: Equatable { case dust, heart, sparkle, bang, pinch, twinkle }
+enum FXKind: Equatable {
+    case dust, heart, sparkle, bang, pinch, twinkle
+    /// S4 推送：小火箭往上飞一小段散成火花；或者放两三朵小烟花。都不穿菜单栏。
+    case rocket
+    case fireworks(AgentKind)
+    /// S4 提交：一枚金币掉在脚边弹两下。
+    case coin
+}
 
 final class StageFX {
     private let root: CALayer
@@ -91,7 +98,7 @@ final class StageFX {
 
     /// 从 from 飘到 to 并淡出，然后自己移除。from / to 是舞台坐标。
     private func fly(_ l: CALayer, from: CGPoint, to: CGPoint, duration: Double, fadeFrom: Float = 1, delay: Double = 0,
-                     timing: CAMediaTimingFunctionName = .easeOut) {
+                     timing: CAMediaTimingFunctionName = .easeOut, holdUntil: Double = 0.45) {
         let a = space.toLayer(space.snap(from)), b = space.toLayer(space.snap(to))
         l.position = b
         l.opacity = 0
@@ -104,7 +111,7 @@ final class StageFX {
         move.timingFunction = CAMediaTimingFunction(name: timing)
         let fade = CAKeyframeAnimation(keyPath: "opacity")
         fade.values = [fadeFrom, fadeFrom, 0]
-        fade.keyTimes = [0, 0.45, 1]
+        fade.keyTimes = [0, NSNumber(value: holdUntil), 1]
         let g = CAAnimationGroup()
         g.animations = [move, fade]
         g.duration = duration
@@ -153,7 +160,86 @@ final class StageFX {
             fly(open, from: p, to: p, duration: 0.12)
             let shut = sprite(PixelImage.pinchShut, cell: cell * 0.67)
             fly(shut, from: p, to: CGPoint(x: p.x, y: p.y - 2), duration: 0.42, delay: 0.1)
+        case .rocket:
+            // 从它身边升起一小段（最多 70pt，碰不到菜单栏），到顶散成一圈火花
+            let rise = min(70, p.y - space.safeTop - 14)
+            guard rise >= 18 else { emit(.sparkle, at: p, cell: cell); return }
+            let top = CGPoint(x: p.x, y: p.y - rise)
+            for (i, img) in [PropImages.image(.rocket(flame: true)), PropImages.image(.rocket(flame: false))].enumerated() {
+                // 两张火焰轮流闪：同一条路线，错开半拍淡入淡出
+                let l = sprite(img, cell: cell * 0.67)
+                fly(l, from: p, to: top, duration: 0.95, delay: Double(i) * 0.04, timing: .easeIn, holdUntil: 0.92)
+            }
+            for k in 0..<3 {
+                let puff = square(0xC9C7C0, size: cell * 0.67, alpha: 0.8)
+                let dx = CGFloat(k - 1) * cell * 2.5
+                fly(puff, from: CGPoint(x: p.x + dx, y: p.y + cell * 3), to: CGPoint(x: p.x + dx * 2.2, y: p.y + cell * 4),
+                    duration: 0.45, fadeFrom: 0.8, delay: 0.05)
+            }
+            let colors: [UInt32] = [0xE24B4A, 0xF2F2F0, 0xF2C14E, 0xEF7A2F]
+            for k in 0..<10 {
+                let an = CGFloat(k) / 10 * 2 * .pi
+                let l = square(colors[k % colors.count], size: cell * 0.67)
+                fly(l, from: top, to: CGPoint(x: top.x + cos(an) * 20, y: top.y + sin(an) * 16), duration: 0.55, delay: 0.95)
+            }
+        case .fireworks(let agent):
+            // 两三朵小烟花：一颗亮点升上去，散成一圈它家颜色的小方块
+            let t = PropImages.tones(agent)
+            let shells: [(dx: CGFloat, rise: CGFloat, delay: Double)] = [(-16, 54, 0), (15, 66, 0.35), (0, 44, 0.72)]
+            for s in shells {
+                let rise = min(s.rise, p.y - space.safeTop - 14)
+                guard rise >= 18 else { continue }
+                let from = CGPoint(x: p.x + s.dx * 0.3, y: p.y)
+                let top = CGPoint(x: p.x + s.dx, y: p.y - rise)
+                fly(square(0xFFF1C2, size: cell * 0.67), from: from, to: top, duration: 0.42, delay: s.delay,
+                    timing: .easeOut, holdUntil: 0.9)
+                let ring: [UInt32] = [t.lit, 0xFAC775, 0xFFFFFF, t.lit]
+                for k in 0..<8 {
+                    let an = CGFloat(k) / 8 * 2 * .pi + CGFloat(s.delay)
+                    let l = square(ring[k % ring.count], size: cell * 0.67)
+                    fly(l, from: top, to: CGPoint(x: top.x + cos(an) * 17, y: top.y + sin(an) * 15 + 4),
+                        duration: 0.65, delay: s.delay + 0.42)
+                }
+            }
+        case .coin:
+            dropCoin(at: p, cell: cell)
         }
+    }
+
+    /// 金币从头顶上方掉到脚边，弹两下，淡掉。`p` 是脚底。
+    private func dropCoin(at p: CGPoint, cell: CGFloat) {
+        let l = sprite(PropImages.image(.coin), cell: cell * 0.67)
+        let ground = p.y - l.bounds.height / 2
+        let top = max(space.safeTop + 6, ground - 46)
+        let ys: [CGFloat] = [top, ground, ground - 9, ground, ground - 3, ground, ground]
+        let values = ys.map { NSValue(point: space.toLayer(space.snap(CGPoint(x: p.x, y: $0)))) }
+        l.position = values.last!.pointValue
+        l.opacity = 0
+        root.addSublayer(l)
+        live.insert(l)
+        emitted += 1
+        let move = CAKeyframeAnimation(keyPath: "position")
+        move.values = values
+        move.keyTimes = [0, 0.3, 0.42, 0.54, 0.62, 0.7, 1]
+        move.timingFunctions = [CAMediaTimingFunction(name: .easeIn), CAMediaTimingFunction(name: .easeOut),
+                                CAMediaTimingFunction(name: .easeIn), CAMediaTimingFunction(name: .easeOut),
+                                CAMediaTimingFunction(name: .easeIn), CAMediaTimingFunction(name: .linear)]
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [1, 1, 0]
+        fade.keyTimes = [0, 0.75, 1]
+        let g = CAAnimationGroup()
+        g.animations = [move, fade]
+        g.duration = 1.5
+        g.fillMode = .both
+        g.isRemovedOnCompletion = false
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self, weak l] in
+            guard let l else { return }
+            l.removeFromSuperlayer()
+            self?.live.remove(l)
+        }
+        l.add(g, forKey: "fly")
+        CATransaction.commit()
     }
 
     /// 晕的时候头顶转的三颗星。`above` 是角色的身体矩形（舞台坐标）；每帧调用来跟住角色，off 时传 nil。

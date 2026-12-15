@@ -12,7 +12,8 @@ enum BehaviorEvent: Equatable {
     case starsOn
     case starsOff
     case note(String)
-    /// 停半秒再点了它，它正在干活 / 值夜班：跳到那个会话（S13、S17）。
+    /// 这一趟的事办完了（S1 你处理掉了、S3 纸条收回去、S5 打完哈欠到点）：请导演送它回岛。
+    case goHome
 }
 
 struct PalBehavior {
@@ -39,6 +40,8 @@ struct PalBehavior {
         var canStun: Bool = true
         /// 四角星被拎着和飘落时更轻飘。
         var floaty: Bool = false
+        /// S5 你走开 5 分钟就睡：停留时间 10 分钟以上或不限时才睡（拖出来的一直可以）。
+        var canNap: Bool = true
         var physics = PhysicsParams()
 
         init(agent: AgentKind = .claude, cell: CGFloat = 3) {
@@ -91,6 +94,7 @@ struct PalBehavior {
 
     /// 状态名（不带参数），给日志用：岛外每换一个动作记一行，方便上屏核对演了什么。
     var modeName: String {
+        if case .skit(let k, _, _, _) = mode { return "skit." + k.name }
         let d = String(describing: mode)
         return d.firstIndex(of: "(").map { String(d[..<$0]) } ?? d
     }
@@ -129,6 +133,13 @@ struct PalBehavior {
         case hopping(start: Double, from: CGPoint, to: CGPoint, onto: Ledge, short: Bool)
         /// S19 你在它头顶扇风。
         case fanned(start: Double)
+        // 岛外第二批
+        /// 原地演一小段（S1 S4 S5 S14 S16 S18 S23）。fromX：开演时站的位置。
+        case skit(Skit, start: Double, until: Double, fromX: CGFloat)
+        /// S5 你走开了：睡着，你一动就醒。
+        case sleeping(start: Double)
+        /// S1 敲完门坐着等 / S3 放下纸条坐在旁边。
+        case watching(start: Double, note: Bool)
     }
 
     var cfg: Config
@@ -206,6 +217,12 @@ struct PalBehavior {
     var pointerOnIt: Bool { claim.claimed || claim.pending }
     /// 从脚本切进来时指针本来就在身上，而且是你自己移过去的。
     mutating func markPointerEntered() { claim.markEntered() }
+    var isGrounded: Bool { body.grounded }
+    var isAsleep: Bool { if case .sleeping = mode { return true }; return false }
+    /// 指针停在它身上认领了（S25 搭档跟着亮额度条）。
+    var isClaimed: Bool { claim.claimed }
+    /// 有事要演（排着小戏、有没处理的时刻）：几只一起坐着的先放它去演。
+    var hasNews: Bool { !acts.skits.isEmpty || !acts.pending.isEmpty }
     var isAirborne: Bool {
         if case .airborne = mode { return true }
         return false
@@ -224,7 +241,7 @@ struct PalBehavior {
     var canGoHome: Bool {
         if visibleCue != nil { return false }
         switch mode {
-        case .idle, .strolling, .waving, .chasing, .working, .resting, .nightShift, .edgeSitting:
+        case .idle, .strolling, .waving, .chasing, .working, .resting, .nightShift, .edgeSitting, .sleeping, .watching:
             return body.grounded
         default:
             return false
@@ -452,7 +469,7 @@ struct PalBehavior {
         if let cue {
             visibleCue = cue
             mode = .idle
-            lastInteractionTime = now
+            if !cue.passive { lastInteractionTime = now }
             nextStroll = now + 2
             let duration = StageSpriteCache.clipDuration(for: cfg.agent, path: cue.path) ?? 1
             let look = StageSpriteCache.clipContent(for: cfg.agent, path: cue.path, elapsed: cue.beat * duration)
@@ -785,6 +802,56 @@ struct PalBehavior {
             stepHop(now: now, start: start, from: from, to: to, onto: onto, short: short,
                     look: &look, extraSX: &extraSX, extraSY: &extraSY, rotation: &rotation, ev: &ev)
 
+        case .skit(let k, let start, let until, let fromX):
+            // 没主动时指针朝它过来：照样让路（这一段就不演了）；敲门、松口气除外，那是来找你的
+            if interactive, !engaged, k != .relieved, tryYield(pointer: pointer, now: now) { break }
+            stepSkit(k, now: now, start: start, until: until, fromX: fromX, look: &look, hopY: &hopY, ev: &ev)
+
+        case .sleeping(let start):
+            if let c = StageSpriteCache.clipContent(for: cfg.agent, path: "stage.sleep", elapsed: now - start) {
+                look.content = c.content
+            }
+            if !acts.mind.isAway || acts.mind.shownWork != nil || acts.mind.signals.background { startSkit(.wake, now: now) }
+
+        case .watching(let start, let note):
+            // 守着纸条时不躲（指针多半是冲纸条来的）；敲完门在等时照样让路
+            if interactive, !engaged, !note, tryYield(pointer: pointer, now: now) { break }
+            if note {
+                // 指针停在纸条上半秒：纸条翘起来、展开（点了也只是摸它，不跳会话）
+                let c = noteCenter
+                if interactive, pointer.buttons == 0, hypot(pointer.p.x - c.x, pointer.p.y - c.y) <= 12 {
+                    if acts.noteHoverSince == nil { acts.noteHoverSince = now }
+                } else {
+                    acts.noteHoverSince = nil
+                }
+                let open = acts.noteHoverSince.map { now - $0 >= 0.5 } ?? false
+                if open, !acts.noteOpen { lastInteractionTime = now; engagement.touch(now) }
+                acts.noteOpen = open
+            }
+            if let c = StageSpriteCache.clipContent(for: cfg.agent, path: "stage.note", elapsed: now - start) {
+                look.content = c.content
+            }
+            if note {
+                facingLeft = acts.noteSide < 0
+                if now >= acts.noteUntil {
+                    ev.append(.goHome)
+                    mode = .idle
+                    acts.noteUntil = 0
+                }
+            } else if !acts.mind.signals.waiting {
+                // 你在岛上或窗口里处理掉了：松口气，回岛
+                if acts.knockedAt != nil || acts.knockPlanned {
+                    acts.knockedAt = nil
+                    acts.knockPlanned = false
+                    startSkit(.relieved, now: now)
+                } else {
+                    mode = .idle
+                }
+            } else if !acts.softKnocked, let knocked = acts.knockedAt, now - knocked >= 90 {
+                acts.softKnocked = true
+                startSkit(.knock(soft: true), now: now)
+            }
+
         case .fanned(let start):
             let u = now - start
             let away = acts.fan.blowing
@@ -985,6 +1052,8 @@ struct PalBehavior {
             if var b = acts.brick { b.x += d.dx; b.y += d.dy; acts.brick = b }
         case .celebrating(let start, let lap, let fromX):
             mode = .celebrating(start: start, lap: lap, fromX: fromX + d.dx)
+        case .skit(let k, let start, let until, let fromX):
+            mode = .skit(k, start: start, until: until, fromX: fromX + d.dx)
         default:
             break
         }
@@ -1070,6 +1139,50 @@ struct OutingActs {
     var shake = ShakeGesture()
     var pocket: (start: Double, items: [(art: PropArt, angle: CGFloat, reach: CGFloat)])?
     var pocketShows = 0
+    // 第二批
+    /// 排着等演的小戏（正忙着就等一会儿，6 秒还没轮到就算了）。
+    var skits: [(skit: Skit, expires: Double)] = []
+    var lastCoinAt = -Double.infinity
+    /// S18 最近盖章那份文件的类型（认领时亮给你看）。
+    var stampKind: OutputKind?
+    /// S1 这一趟是来敲门的；敲过的时刻；90 秒后轻敲过没有。
+    var knockPlanned = false
+    var knockedAt: Double?
+    var softKnocked = false
+    /// S3 纸条放到什么时候、放在哪一边（+1 右）、指针在纸条上停了多久、翘没翘起来。
+    var noteUntil = 0.0
+    var noteSide: CGFloat = 1
+    var noteHoverSince: Double?
+    var noteOpen = false
+    /// S5 打完哈欠干什么。
+    var afterYawn: AfterYawn = .nothing
+    /// 小戏里已经放过的那几下（按开演后的秒数记）。
+    var firedAt: Set<Double> = []
+    /// S25 旁边那只被认领了：两只一起亮额度条（导演每帧设）。
+    var peerBar = false
+
+    enum AfterYawn: Equatable { case nothing, sleep, home }
+}
+
+/// 跨几趟出岛记着的小事（只在主线程用）。
+enum OutingMemory {
+    /// S14 每家已经涨过潮的额度周期。
+    static var tideCycles: [AgentKind: Date?] = [:]
+    /// S4 推送轮着放火箭和烟花。
+    static var launches: [AgentKind: Int] = [:]
+    /// S4 今天捡了几枚金币（最多亮 5 枚）。
+    static var coins: [AgentKind: (day: Int, count: Int)] = [:]
+
+    static func today(_ now: Date = Date()) -> Int {
+        Calendar.current.ordinality(of: .day, in: .era, for: now) ?? 0
+    }
+    static func coinsToday(_ agent: AgentKind) -> Int {
+        guard let c = coins[agent], c.day == today() else { return 0 }
+        return c.count
+    }
+    static func addCoin(_ agent: AgentKind) {
+        coins[agent] = (today(), coinsToday(agent) + 1)
+    }
 }
 
 extension PalBehavior {
@@ -1081,16 +1194,321 @@ extension PalBehavior {
     /// 从脚本巡逻切进自由活动时，把触发切换的那一下补上（计划走一步、刚重置）。
     mutating func queue(_ m: OutingMoment) { acts.pending.append(m) }
 
-    /// 在原地演一段（推送的小火箭等）；正忙、在天上就不演。
+    /// 在原地演一段；正忙、在天上就不演。
     mutating func perform(_ path: String, now: Double) {
         guard body.grounded, isCalm, let d = StageSpriteCache.clipDuration(for: cfg.agent, path: path) else { return }
         mode = .performing(path: path, start: now, until: now + d)
     }
 
+    /// S4 它那家推送了：原地放小火箭或者放烟花，轮着来。
+    mutating func launch(now: Double) {
+        let n = OutingMemory.launches[cfg.agent, default: 0]
+        OutingMemory.launches[cfg.agent] = n + 1
+        enqueue(.launch(fireworks: n % 2 == 1), now: now)
+        startQueuedSkit(now: now)
+    }
+
+    /// S4 它那家提交了：脚边掉一枚金币，弹两下。接连几次提交 20 秒内只掉一枚。不改它正在演的。
+    mutating func noteCommit(now: Double) -> [BehaviorEvent] {
+        guard body.grounded, now - acts.lastCoinAt >= 20 else { return [] }
+        acts.lastCoinAt = now
+        OutingMemory.addCoin(cfg.agent)
+        return [.fx(.coin, at: CGPoint(x: body.pos.x + (facingLeft ? -1 : 1) * (bodySize.width / 2 + 7), y: body.pos.y))]
+    }
+
+    /// S23 岛上那边要放「正在压缩」：改由它在外面演（和上下文到 85% 合成一次）。
+    mutating func noteCompacting(now: Double) {
+        guard acts.mind.noteCompacting(now: now) else { return }
+        enqueue(.compact, now: now)
+        startQueuedSkit(now: now)
+    }
+
+    /// S1 这一趟是去敲窗口的：一站稳就敲两下，之后坐着等。
+    mutating func planKnock(now: Double) {
+        // 路上就处理掉了：不敲，松口气回去
+        guard acts.mind.signals.waiting else {
+            enqueue(.relieved, now: now, front: true)
+            startQueuedSkit(now: now)
+            return
+        }
+        acts.knockPlanned = true
+        enqueue(.knock(soft: false), now: now, front: true, ttl: 12)
+        startQueuedSkit(now: now)
+    }
+
+    /// S3 叼着纸条出来：放在旁边，坐着守 15 秒（不跟停留时间走），然后叼回去。
+    mutating func planNote(now: Double, seconds: Double = 15) {
+        acts.noteUntil = now + seconds
+        acts.noteSide = facingLeft ? -1 : 1
+        if body.grounded, let l = body.ledge, !l.contains(x: body.pos.x + acts.noteSide * (bodySize.width / 2 + 10)) {
+            acts.noteSide = -acts.noteSide
+        }
+        if body.grounded { mode = .watching(start: now, note: true) }
+    }
+
+    /// S5 停留时间短：快到点了，你又好一会儿没动，打个哈欠再回岛。
+    mutating func yawnThenHome(now: Double) {
+        guard acts.afterYawn == .nothing, body.grounded, isCalm else { return }
+        acts.afterYawn = .home
+        enqueue(.yawn, now: now, front: true)
+        startQueuedSkit(now: now)
+    }
+
+    /// S25：旁边那只被认领了，跟着亮额度条。
+    mutating func setPeerBar(_ on: Bool) { acts.peerBar = on }
+
+    var skitName: String? {
+        if case .skit(let k, _, _, _) = mode { return k.name }
+        return nil
+    }
+
+    /// S3 纸条的中心（舞台坐标）。
+    fileprivate var noteCenter: CGPoint {
+        CGPoint(x: body.pos.x + acts.noteSide * (bodySize.width / 2 + 9), y: body.pos.y - (acts.noteOpen ? 7 : 4.5))
+    }
+
+    /// 小戏和纸条这一帧要画的道具。
+    fileprivate func skitProps(now: Double, small: CGFloat) -> [StageProp] {
+        var out: [StageProp] = []
+        let hw = bodySize.width / 2
+        func smooth(_ x: Double) -> CGFloat { CGFloat(Ease.easeInOut.apply(CGFloat(min(1, max(0, x))))) }
+        switch mode {
+        case .watching(_, let note) where note:
+            // 最后 0.4 秒叼回去
+            let k = smooth((0.4 - (acts.noteUntil - now)) / 0.4)
+            let c = noteCenter
+            out.append(StageProp(art: .note(cfg.agent, open: acts.noteOpen),
+                                 center: CGPoint(x: c.x + (body.pos.x - c.x) * k, y: c.y - k * 10), cell: small,
+                                 opacity: 1 - k * 0.7))
+
+        case .skit(let kind, let start, _, let fromX):
+            let u = now - start
+            let dir: CGFloat = facingLeft ? -1 : 1
+            switch kind {
+            case .stamp:
+                // 面前展开一张没字的纸，翻过来看看，盖章，折好收到身后
+                let px = fromX + dir * (hw + 9)
+                let py = body.pos.y - 7
+                let stampAt: Double = cfg.agent == .claude ? 1.1 : (cfg.agent == .codex ? 1.35 : 1.25)
+                if u < 1.8 {
+                    let stage = u < 0.55 ? 0 : (u < 0.85 ? 1 : (u < stampAt ? 0 : 2))
+                    let pop = smooth(u / 0.25)
+                    out.append(StageProp(art: .paper(cfg.agent, stage), center: CGPoint(x: px, y: py + (1 - pop) * 4),
+                                         cell: small, opacity: pop))
+                } else {
+                    let e = smooth((u - 1.8) / 0.6)
+                    let bx = body.pos.x - dir * (hw - 2)
+                    out.append(StageProp(art: .paper(cfg.agent, 3), center: CGPoint(x: px + (bx - px) * e, y: py + 2),
+                                         cell: small, opacity: 1 - e * 0.9))
+                }
+            case .compact:
+                // 脚边冒出一摞纸，压成一个小方块，收起来
+                let sx = fromX + dir * (hw + 9)
+                let squeeze: ClosedRange<Double> = cfg.agent == .claude ? 1.17...1.5 : (cfg.agent == .codex ? 1.0...1.6 : 1.0...1.7)
+                if u < squeeze.upperBound {
+                    var h = min(4, 1 + Int(u / 0.1))
+                    if u >= squeeze.lowerBound {
+                        h = max(1, 4 - Int(3 * (u - squeeze.lowerBound) / (squeeze.upperBound - squeeze.lowerBound)))
+                    }
+                    out.append(StageProp(art: .stack(h), center: CGPoint(x: sx, y: body.pos.y - CGFloat(h + 1) * small / 2),
+                                         cell: small, opacity: smooth(u / 0.2)))
+                } else {
+                    let fade = 1 - smooth((u - 2.2) / 0.6)
+                    let cx = cfg.agent == .claude && u < 1.8 ? sx : sx + (fromX - sx) * smooth((u - 2.2) / 0.6)
+                    out.append(StageProp(art: .cube(cfg.agent), center: CGPoint(x: cx, y: body.pos.y - small * 1.5),
+                                         cell: small, opacity: fade))
+                }
+            case .tide:
+                // 一小截潮水漫到它左右各一个身位，3 秒后退
+                let grow = smooth((u - 0.1) / 0.6) * (1 - smooth((u - 2.6) / 0.5))
+                let full = Int((bodySize.width * 2) / small)
+                let w = max(3, Int(CGFloat(full) * grow))
+                if u < 3.1 {
+                    out.append(StageProp(art: .water(w, Int(u * 6) % 4), center: CGPoint(x: fromX, y: body.pos.y - small),
+                                         cell: small, opacity: 0.85 * min(1, CGFloat((3.1 - u) / 0.3))))
+                }
+                if cfg.agent == .claude, u >= 0.5, u < 2.95 {
+                    let drop = (1 - smooth((u - 0.5) / 0.12)) * 10
+                    out.append(StageProp(art: .stone, center: CGPoint(x: fromX, y: body.pos.y - small * 1.5 - drop), cell: small))
+                }
+                if cfg.agent == .antigravity, u >= 0.6, u < 2.9 {
+                    out.append(StageProp(art: .ripple, center: CGPoint(x: fromX, y: body.pos.y - small * 0.5), cell: small,
+                                         opacity: 0.6))
+                }
+            case .clonesOut(let n):
+                // 身后冒出小分身排一队跟着，然后淡掉（出去干活了）；四角星的绕着它转
+                for i in 0..<max(1, min(3, n)) {
+                    let born = 0.2 + Double(i) * 0.25
+                    guard u >= born else { continue }
+                    let fade = u > 2.0 ? CGFloat(max(0, 1 - (u - 2.0) / 0.6)) : smooth((u - born) / 0.15)
+                    let frame = Int((u + Double(i) * 0.1) * 6) % 2
+                    let at: CGPoint
+                    if cfg.agent == .antigravity {
+                        let a = CGFloat((u - born) * 3.2) + CGFloat(i) * 2 * .pi / CGFloat(max(1, n))
+                        at = CGPoint(x: lastRect.midX + cos(a) * (hw + 10), y: lastRect.midY + sin(a) * 8)
+                    } else {
+                        let bob = abs(sin(CGFloat(u + Double(i)) * 12)) * 2
+                        at = CGPoint(x: body.pos.x - dir * (hw + 7 + CGFloat(i) * 11), y: body.pos.y - small * 1.5 - bob)
+                    }
+                    out.append(StageProp(art: .clone(cfg.agent, frame), center: at, cell: small, opacity: fade))
+                }
+            case .clonesBack:
+                // 一只小分身抱着东西跑回来，钻回身体
+                guard u < 0.95 else { break }
+                let e = smooth(u / 0.9)
+                let at: CGPoint
+                if cfg.agent == .antigravity {
+                    at = CGPoint(x: lastRect.midX - dir * 36 * (1 - e), y: lastRect.midY - 24 * (1 - e))
+                } else {
+                    let bob = abs(sin(CGFloat(u) * 14)) * 2
+                    at = CGPoint(x: body.pos.x - dir * (48 - (48 - hw * 0.6) * e), y: body.pos.y - small * 1.5 - bob)
+                }
+                out.append(StageProp(art: .clone(cfg.agent, Int(u * 8) % 2), center: at, cell: small))
+                out.append(StageProp(art: .cargo(cfg.agent), center: CGPoint(x: at.x, y: at.y - small * 3.2), cell: small))
+            default:
+                break
+            }
+        default:
+            break
+        }
+        return out
+    }
+
+    /// 排一段小戏。front = 插到最前面。
+    fileprivate mutating func enqueue(_ k: Skit, now: Double, front: Bool = false, ttl: Double = 6) {
+        // 同一种排着的只留一个（几只分身同时回来合成一次）
+        acts.skits.removeAll { $0.skit.name == k.name }
+        if front { acts.skits.insert((k, now + ttl), at: 0) } else { acts.skits.append((k, now + ttl)) }
+    }
+
+    /// 闲下来了就演排着的下一段。
+    fileprivate mutating func startQueuedSkit(now: Double) {
+        acts.skits.removeAll { $0.expires < now }
+        guard !acts.skits.isEmpty, body.grounded, !play.isPressed, !claim.pending else { return }
+        switch mode {
+        case .skit, .sleeping: return
+        default: break
+        }
+        guard isCalm else { return }
+        let next = acts.skits.removeFirst()
+        startSkit(next.skit, now: now)
+    }
+
+    fileprivate mutating func startSkit(_ k: Skit, now: Double) {
+        let d = k.seconds ?? StageSpriteCache.clipDuration(for: cfg.agent, path: k.clip) ?? 1.2
+        mode = .skit(k, start: now, until: now + d, fromX: body.pos.x)
+        acts.firedAt = []
+        nextStroll = now + 2
+        if case .knock(let soft) = k, !soft { acts.knockedAt = now; acts.softKnocked = false }
+    }
+
+    /// 小戏每帧：身体演哪段、要不要离地一点、什么时候放特效、演完接什么。
+    fileprivate mutating func stepSkit(_ k: Skit, now: Double, start: Double, until: Double, fromX: CGFloat,
+                                       look: inout PalLook, hopY: inout CGFloat, ev: inout [BehaviorEvent]) {
+        let u = now - start
+        let dir: CGFloat = facingLeft ? -1 : 1
+        func clip(_ path: String, _ t: Double) {
+            if let c = StageSpriteCache.clipContent(for: cfg.agent, path: path, elapsed: max(0, t)) { look.content = c.content }
+        }
+        func fired(_ t: Double) -> Bool { u >= t && !acts.firedAt.contains(t) }
+        switch k {
+        case .launch(let fireworks):
+            clip(k.clip, u)
+            if acts.firedAt.isEmpty {
+                acts.firedAt.insert(0)
+                let p = CGPoint(x: lastRect.midX + dir * (lastRect.width / 2 + 8), y: lastRect.minY + 6)
+                ev.append(.fx(fireworks ? .fireworks(cfg.agent) : .rocket, at: p))
+            }
+            // 四角星跟着往上飘一小段再落回来
+            if cfg.agent == .antigravity { hopY = -14 * CGFloat(sin(.pi * min(1, u / 1.7))) }
+        case .stamp:
+            // 先低头看那张纸（翻过来看看），再盖章
+            if u < 0.9 { look.content = .stand(eyeDX: Int(dir), eyeDY: 1) } else { clip(k.clip, u - 0.9) }
+        case .compact:
+            let stackX = fromX + dir * (bodySize.width / 2 + 9)
+            if u < 0.9 {
+                look.content = .stand(eyeDX: Int(dir), eyeDY: u < 0.4 ? 0 : 1)
+            } else {
+                clip(k.clip, u - 0.9)
+            }
+            switch cfg.agent {
+            case .claude:
+                // 跳上去一屁股坐扁，再跳回来
+                if u >= 1.0, u < 1.17 {
+                    let e = CGFloat((u - 1.0) / 0.17)
+                    body.pos.x = clampToLedge(fromX + (stackX - fromX) * e)
+                    hopY = -16 * sin(e * .pi) - 6 * e
+                } else if u >= 1.17, u < 1.8 {
+                    body.pos.x = clampToLedge(stackX)
+                    hopY = -CGFloat(max(1, 4 - Int((u - 1.17) / 0.11))) * max(1.5, cfg.cell * 0.67)
+                } else if u >= 1.8, u < 2.1 {
+                    let e = CGFloat((u - 1.8) / 0.3)
+                    body.pos.x = clampToLedge(stackX + (fromX - stackX) * e)
+                    hopY = -12 * sin(e * .pi)
+                } else if u >= 2.1 {
+                    body.pos.x = clampToLedge(fromX)
+                }
+            case .antigravity:
+                // 绕着纸转半圈，把它卷成一颗亮核
+                if u >= 0.9, u < 1.8 {
+                    let a = CGFloat((u - 0.9) / 0.9) * .pi
+                    body.pos.x = clampToLedge(stackX - dir * cos(a) * (bodySize.width / 2 + 9))
+                    hopY = -sin(a) * 10
+                } else if u >= 1.8 {
+                    body.pos.x = clampToLedge(fromX)
+                }
+            case .codex:
+                break
+            }
+            if fired(2.15) { acts.firedAt.insert(2.15); ev.append(.fx(.twinkle, at: CGPoint(x: stackX, y: body.pos.y - 8))) }
+        case .tide:
+            clip(k.clip, u)
+            let up = CGFloat(min(1, max(0, (u - 0.6) / 0.25))) * CGFloat(min(1, max(0, (2.75 - u) / 0.3)))
+            switch cfg.agent {
+            case .claude: hopY = -up * 3 * max(1.5, cfg.cell * 0.67)   // 站到石头上
+            case .antigravity: hopY = -up * 7
+            case .codex: break
+            }
+        case .clonesOut, .clonesBack:
+            clip(k.clip, k == .clonesBack ? u - 0.75 : u)
+            if k == .clonesBack, fired(0.9) {
+                acts.firedAt.insert(0.9)
+                ev.append(.fx(.twinkle, at: CGPoint(x: lastRect.midX, y: lastRect.minY)))
+            }
+        case .knock, .relieved, .yawn, .wake:
+            clip(k.clip, u)
+        }
+        guard now >= until else { return }
+        acts.firedAt.removeAll()
+        mode = .idle
+        nextStroll = now + 2
+        switch k {
+        case .knock:
+            if acts.mind.signals.waiting {
+                mode = .watching(start: now, note: false)
+            } else if acts.knockPlanned || acts.knockedAt != nil {
+                acts.knockPlanned = false
+                acts.knockedAt = nil
+                startSkit(.relieved, now: now)
+                return
+            }
+        case .relieved:
+            ev.append(.goHome)
+        case .yawn:
+            let then = acts.afterYawn
+            acts.afterYawn = .nothing
+            if then == .home { ev.append(.goHome) }
+            else if then == .sleep, acts.mind.isAway { mode = .sleeping(start: now) }
+        default:
+            break
+        }
+        startQueuedSkit(now: now)
+    }
+
     /// 站着、走着、干活、歇着、守夜、坐窗边：数据来了可以接着演别的。
     private var isCalm: Bool {
         switch mode {
-        case .idle, .strolling, .working, .resting, .nightShift, .edgeSitting: return true
+        case .idle, .strolling, .working, .resting, .nightShift, .edgeSitting, .watching: return true
         default: return false
         }
     }
@@ -1116,8 +1534,39 @@ extension PalBehavior {
                 if case .working = mode, w != nil { mode = .working(start: now) }
             case .backgroundOn, .backgroundOff:
                 break
+            case .clonesOut(let n):
+                enqueue(.clonesOut(n), now: now)
+            case .clonesBack:
+                enqueue(.clonesBack, now: now)
+            case .deliverable:
+                acts.stampKind = acts.mind.signals.lastOutput
+                enqueue(.stamp, now: now)
+            case .compact:
+                enqueue(.compact, now: now)
+            case .tide(let cycle):
+                // 一家一个额度周期最多一次（这一趟没演成也算，免得反复涨潮）
+                guard OutingMemory.tideCycles[cfg.agent] != cycle || cycle == nil else { continue }
+                OutingMemory.tideCycles[cfg.agent] = cycle
+                enqueue(.tide, now: now)
+            case .waitingResolved:
+                guard acts.knockedAt != nil || acts.knockPlanned else { continue }
+                acts.knockPlanned = false
+                acts.knockedAt = nil
+                acts.skits.removeAll { if case .knock = $0.skit { return true }; return false }
+                enqueue(.relieved, now: now, front: true)
+            case .away(let away):
+                if away {
+                    // 它那个会话还在干活、后台在跑：接着干，不睡
+                    if cfg.canNap, acts.mind.shownWork == nil, !acts.mind.signals.background {
+                        acts.afterYawn = .sleep
+                        enqueue(.yawn, now: now)
+                    }
+                } else if case .sleeping = mode {
+                    startSkit(.wake, now: now)
+                }
             }
         }
+        startQueuedSkit(now: now)
 
         // S19 扇风：只在你主动之后
         let head = CGPoint(x: lastRect.midX, y: lastRect.minY)
@@ -1135,6 +1584,22 @@ extension PalBehavior {
     /// 站着没事时：在干活就演干活，后台在跑就守着，见底就趴下。`exceptRest`：已经在歇着时不再进歇着。
     fileprivate mutating func enterOutingState(now: Double, exceptRest: Bool = false) -> Bool {
         guard body.grounded else { return false }
+        // 让完路回来接着等 / 接着守着纸条，不走开
+        if acts.noteUntil > now {
+            if case .watching = mode { return false }
+            mode = .watching(start: now, note: true)
+            return true
+        }
+        if acts.knockedAt != nil, acts.mind.signals.waiting {
+            if case .watching = mode { return false }
+            mode = .watching(start: now, note: false)
+            return true
+        }
+        if acts.mind.isAway, cfg.canNap, acts.mind.shownWork == nil, !acts.mind.signals.background {
+            if case .sleeping = mode { return false }
+            mode = .sleeping(start: now)
+            return true
+        }
         if acts.mind.shownWork != nil {
             if case .working = mode { return false }
             mode = .working(start: now)
@@ -1343,10 +1808,21 @@ extension PalBehavior {
         let small = max(1.5, cfg.cell * 0.67)
         let s = acts.mind.signals
 
-        // 停半秒认领它：头顶出额度条（S2），有计划再出一排小砖（S15）。不写字、不写数字
-        if interactive, claim.claimed, mode != .held {
+        // 停半秒认领它：头顶出额度条（S2），有计划再出一排小砖（S15），今天捡的金币（S4），刚盖章那份的类型（S18）。
+        // 不写字、不写数字。S25：旁边那只被认领了，它也亮额度条
+        let claimedNow = interactive && claim.claimed && mode != .held
+        if claimedNow || (acts.peerBar && mode != .held) {
             var y = lastRect.minY - 6
-            if s.planTotal > 0 {
+            if claimedNow, let kind = acts.stampKind {
+                props.append(StageProp(art: .fileIcon(kind), center: CGPoint(x: lastRect.midX, y: y - 4), cell: small))
+                y -= 17
+            }
+            if claimedNow, OutingMemory.coinsToday(cfg.agent) > 0 {
+                props.append(StageProp(art: .coinRow(OutingMemory.coinsToday(cfg.agent)), center: CGPoint(x: lastRect.midX, y: y),
+                                       cell: small))
+                y -= 9
+            }
+            if claimedNow, s.planTotal > 0 {
                 props.append(StageProp(art: .planRow(cfg.agent, done: s.planDone, total: s.planTotal),
                                        center: CGPoint(x: lastRect.midX, y: y), cell: small))
                 y -= 9
@@ -1354,7 +1830,18 @@ extension PalBehavior {
             if let lit = s.quotaCells {
                 props.append(StageProp(art: .quotaBar(cfg.agent, lit: lit), center: CGPoint(x: lastRect.midX, y: y), cell: small))
             }
+            // S16 还在外面干活的分身淡淡显出来
+            if claimedNow, s.subagents > 0 {
+                for i in 0..<min(3, s.subagents) {
+                    let side: CGFloat = i % 2 == 0 ? -1 : 1
+                    let reach = lastRect.width / 2 + 8 + CGFloat(i / 2) * 11
+                    props.append(StageProp(art: .clone(cfg.agent, 0), center: CGPoint(x: lastRect.midX + side * reach, y: body.pos.y - small * 1.5),
+                                           cell: small, opacity: 0.35))
+                }
+            }
         }
+
+        props += skitProps(now: now, small: small)
 
         // S15 铺的砖：落下来，踩完慢慢淡掉
         if let b = acts.brick {

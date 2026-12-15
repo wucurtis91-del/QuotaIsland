@@ -6,6 +6,8 @@ struct MascotCue {
     var beat: Double
     var offset: CGVector = .zero
     var faceLeft = false
+    /// 几只自己凑在一起演的（S9 抛接、S10 一起坐、S25 分电）：不算你在跟它玩，不延长它在外面的时间。
+    var passive = false
 }
 
 private func ramp(_ t: Double) -> Double {
