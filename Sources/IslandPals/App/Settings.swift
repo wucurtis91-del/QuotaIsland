@@ -55,8 +55,8 @@ enum CoexistenceMode: String, CaseIterable {
     }
     var subtitle: String {
         switch self {
-        case .palFirst: return L("AI 干活或展开时自动隐藏系统声音/音乐胶囊，结束收起后再自动放回；在岛上划一下可随时切回系统", "Auto-hides system Live Activity while active and restores it when collapsed; swipe the island to toggle anytime")
-        case .smartDodge: return L("不隐藏系统声音胶囊，自动等高并排在系统胶囊左侧", "Keeps system Live Activity centered and docks cleanly to its left at matching height")
+        case .palFirst: return L("只尝试隐藏同屏的「播放中」，收起后再放回。其他系统提示保持可见。打字时暂停自动操作，可在岛上划一下切换优先级。", "Temporarily hides Now Playing on the same display. Other indicators stay visible. Automatic menu actions pause while typing. Swipe to switch priority.")
+        case .smartDodge: return L("保留系统提示，QuotaIsland 在同一块屏幕上靠左并排显示。", "Keeps system activities visible and docks to their left only on the same display.")
         }
     }
 }

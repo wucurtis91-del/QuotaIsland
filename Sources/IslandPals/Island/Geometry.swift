@@ -508,7 +508,8 @@ final class IslandModel: ObservableObject {
 
     private func systemRect() -> CGRect? {
         if let a = systemActivity { return a }
-        guard systemFirst, !systemVisible || Date().timeIntervalSince(systemFirstSince) < 2.5 else { return nil }
+        guard geo.hasCutout, systemFirst,
+              !systemVisible || Date().timeIntervalSince(systemFirstSince) < 2.5 else { return nil }
         let W = IslandLayout.windowSize.width
         let w = max(geo.cutout.width, CGFloat(settings.systemReserve))
         return CGRect(x: W / 2 - w / 2, y: 6, width: w, height: CGFloat(settings.pillHeight))

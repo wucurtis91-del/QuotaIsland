@@ -18,6 +18,8 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     private let panel: IslandPanel
     private let host: NSHostingView<IslandView>
     let system = SystemIslandBridge()
+    // 系统胶囊不动时桥接层不会再回调。保留全局坐标，换屏时重新判断是否同屏。
+    private var systemFrameCG: CGRect?
     private var escapeDirector: EscapeDirector?
     /// 用户亲手拖到屏幕上的吉祥物（从任务行，或者直接从岛上）。
     private var dragOut: DragOutDirector?
@@ -320,18 +322,18 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             }.store(in: &bag)
 
         system.onActivityChange = { [weak self] r in
-            self?.model.systemActivity = r.flatMap { self?.toLocal($0) }
+            self?.systemFrameCG = r
+            self?.updateSystemActivity()
         }
         system.onTrustChange = { [weak self] t in self?.model.systemVisible = t }
-        system.shouldHide = { [weak self] in
+        system.shouldHide = { [weak self] frame in
             guard let self else { return false }
-            guard !Settings.shared.placement.isCorner else { return false }
+            guard let local = self.localSystemFrame(frame) else { return false }
             guard Settings.shared.coexistence == .palFirst else { return false }
-            guard self.model.geo.style == .island, !self.model.systemFirst else { return false }
-            guard self.shouldShowPanel else { return false }
+            guard !self.model.systemFirst else { return false }
+            guard self.shouldShowPanel, Self.canUseSystemMenu() else { return false }
             if Date() < self.hideNowUntil { return true }
-            if let a = self.model.systemActivity, a.insetBy(dx: -12, dy: -12).contains(self.mouseLocal()) { return false }
-            return true
+            return !local.insetBy(dx: -12, dy: -12).contains(self.mouseLocal())
         }
 
         let wnc = NSWorkspace.shared.notificationCenter
@@ -468,11 +470,19 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         return CGPoint(x: m.x - f.minX, y: f.maxY - m.y)
     }
 
-    private func toLocal(_ r: CGRect) -> CGRect {
+    private func localSystemFrame(_ r: CGRect) -> CGRect? {
+        guard !Settings.shared.placement.isCorner, model.geo.style == .island else { return nil }
         let primaryH = NSScreen.screens.first?.frame.height ?? 0
+        let center = CGPoint(x: r.midX, y: primaryH - r.midY)
+        guard model.geo.screenFrame.contains(center) else { return nil }
         let f = panel.frame
         let topCG = primaryH - f.maxY
         return CGRect(x: r.minX - f.minX, y: r.minY - topCG, width: r.width, height: r.height)
+    }
+
+    private func updateSystemActivity() {
+        let local = systemFrameCG.flatMap(localSystemFrame)
+        if model.systemActivity != local { model.systemActivity = local }
     }
 
     private func cutoutCenterCG() -> CGPoint {
@@ -515,10 +525,16 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         return spans.contains { p.x >= $0.minX - 6 && p.x <= $0.maxX + 6 }
     }
 
+    // 只看上次按键距今多久，不读取按键内容。自动藏和自动放回都等输入停下来。
+    static func canUseSystemMenu(keyIdle: TimeInterval = Etiquette.secondsSinceInput(.keyDown),
+                                 buttons: Int = NSEvent.pressedMouseButtons) -> Bool {
+        buttons == 0 && keyIdle >= Etiquette.Policy().typingQuietSeconds
+    }
+
     private func giveBackLater(tries: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self, !self.ourIslandActive, tries > 0 else { return }
-            if NSEvent.pressedMouseButtons != 0 { self.giveBackLater(tries: tries - 1); return }
+            if !Self.canUseSystemMenu() { self.giveBackLater(tries: tries - 1); return }
             slog("岛收起了，把我们藏的还回去")
             self.system.restore(cutout: self.cutoutCenterCG(), onlyIfWeHid: true)
         }
@@ -553,6 +569,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         let origin = model.geo.panelOrigin(placement: placement, panelSize: size)
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         host.frame = NSRect(origin: .zero, size: size)
+        updateSystemActivity()
     }
 
     // MARK: 悬停展开逻辑（事件驱动，鼠标静止时零轮询，支持顶部灵动岛 + 四角悬浮岛）
