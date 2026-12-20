@@ -132,6 +132,10 @@ if let context {
     out["contextUsed"] = context.used
     out["contextLimit"] = context.limit
 }
+// 会话记录的路径：App 读它算输出速度（只读计时和 token 数）。Antigravity 按会话号找对话库，不用带。
+if agent != "antigravity", let file = str("transcript_path", "transcriptPath"), file.hasPrefix("/") {
+    out["transcript"] = file
+}
 if let n = str("notification_type", "notificationType") { out["ntype"] = n }
 if let m = str("message") { out["message"] = oneLine(m, 140) }
 if let prompt = str("prompt", "lastUserInput", "last_user_input") {

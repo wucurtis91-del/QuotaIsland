@@ -2335,6 +2335,8 @@ struct SessionJumpRow: View {
     var isOut: Bool = false
     /// 吉祥物小格在面板里的位置（面板内坐标）；消失时传 nil。只有进行中的任务行给，已完成的不能拖。
     var onTileFrame: ((CGRect?) -> Void)? = nil
+    /// 各会话的输出速度（tok/s）。
+    @ObservedObject var speeds = OutputSpeedTracker.shared
 
     private var agent: AgentKind {
         switch kind {
@@ -2465,10 +2467,14 @@ struct SessionJumpRow: View {
 
                         Spacer(minLength: 5)
 
-                        VStack(alignment:.trailing,spacing:4) {
+                        let speed = speeds.summaries[session.key]
+                        VStack(alignment:.trailing,spacing:speed != nil && session.contextFraction != nil ? 2 : 4) {
                             Text(elapsedText)
                                 .font(.system(size: 13, weight: .medium).monospacedDigit())
                                 .foregroundStyle(Pal.ink2)
+                            if let speed {
+                                OutputSpeedLabel(summary: speed)
+                            }
                             if let fraction = session.contextFraction {
                                 Text(L("上下文 \(Int(fraction*100))%","Ctx \(Int(fraction*100))%"))
                                     .font(Pal.micro().monospacedDigit()).fixedSize()

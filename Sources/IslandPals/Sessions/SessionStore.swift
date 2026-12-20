@@ -871,6 +871,7 @@ final class SessionStore: ObservableObject {
            current.activityAt.timeIntervalSince1970 > (e["ts"] as? Double ?? 0) + 0.5,
            e["kind"] == nil { return }
         defer { debugTrace(event: event, key: key, e: e) }
+        OutputSpeedTracker.shared.touch(key: key, agent: agent, sessionId: sid, transcript: e["transcript"] as? String)
         if !sid.hasPrefix("demo-"), MascotDirector.shared.consumeBirthdayIfDue() {
             enqueueBirthdayBurst()
         }
@@ -1500,6 +1501,9 @@ final class SessionStore: ObservableObject {
         if let p = s?.plan { rec["plan"] = "\(p.doneCount)/\(p.total)\(s?.planInTask == true ? "" : " old")" }
         if s?.wrappedUp == true { rec["wrappedUp"] = true }
         if celebratedAt[key] != nil { rec["celebrated"] = true }
+        if let sp = OutputSpeedTracker.shared.summaries[key] {
+            rec["tps"] = "\(OutputSpeed.format(sp.latest.tps))/\(sp.requests)/\(sp.via ?? "watch")"
+        }
         for k in ["bgTasks", "wakeups", "stopReason", "planSteps", "lastTool", "autoWake"] { if let v = e[k] { rec[k] = "\(v)" } }
         guard let d = try? JSONSerialization.data(withJSONObject: rec, options: [.sortedKeys]),
               var line = String(data: d, encoding: .utf8) else { return }
