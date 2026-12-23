@@ -132,8 +132,8 @@ struct IslandLayout: Equatable {
     var bubble: CGRect?
     var cut: CGRect
     var contentTop: CGFloat
-    /// 收起态右侧计时离胶囊右边缘的距离。计时挪到开孔左边时，要跨过整个开孔。
-    var trailingInset: CGFloat = 12
+    /// 菜单栏图标挤到开孔旁边时的窄胶囊：吉祥物贴着开孔左边，右边只放短计时。
+    var tight = false
 
     var leftZone: ClosedRange<CGFloat> {
         let inset = style == .island ? rect.height * 0.30 : 10
@@ -289,28 +289,27 @@ struct IslandLayout: Equatable {
             : (((mode == .peek || mode == .reply) && sessions > 0) ? perchClearance : 10)
         var r: CGRect, rad: CGFloat
         var split = mid
-        var trailingInset: CGFloat = 12
+        var tight = false
         switch mode {
         case .hidden:
             let w = max(cw, 74)
             r = CGRect(x: W / 2 - w / 2, y: top, width: w, height: pillH); rad = pillH / 2
         case .compact:
             r = CGRect(x: mid.minX - side, y: top, width: reserve + 2 * side, height: pillH); rad = pillH / 2
-            // 菜单栏图标紧挨着开孔往左排。胶囊和小圆泡都不能越过最左边那个图标，放不下就往左长。
+            // 菜单栏图标能一直排到开孔旁边。胶囊始终以开孔为中心，放不下时左右对称收窄，不越过最左边那个图标。
             let limit = iconsMinX.map { $0 - iconGap } ?? .infinity
             if r.maxX > limit {
-                if !geo.hasCutout {
-                    r.origin.x = limit - r.width
-                    split = r.insetBy(dx: side, dy: 0)
-                } else if limit - cut.maxX >= clockRoom {
-                    r.size.width = limit - r.minX
+                let ear = limit - cut.maxX
+                if ear >= clockRoom {
+                    r = CGRect(x: W - limit, y: top, width: 2 * limit - W, height: pillH)
                 } else {
-                    // 开孔右边只留一小段圆头，吉祥物和计时都排在开孔左边。
-                    let right = max(cut.maxX + 8, limit)
-                    let left = cut.minX - leftContentWidth
-                    r = CGRect(x: left, y: top, width: right - left, height: pillH)
-                    split = CGRect(x: left + 74, y: top, width: 0, height: pillH)
-                    trailingInset = right - cut.minX + 6
+                    // 开孔两边各留一小截：左边站吉祥物，右边放「10m」这样的短计时。
+                    tight = true
+                    let half = cw / 2 + (geo.hasCutout ? min(tightEar, max(8, ear)) : tightEar)
+                    // 没有开孔的屏幕，图标可能排过屏幕中线，这时才整体往左让。
+                    let mx = geo.hasCutout ? W / 2 : min(W / 2, limit - half)
+                    r = CGRect(x: mx - half, y: top, width: 2 * half, height: pillH)
+                    split = CGRect(x: mx - cw / 2, y: top, width: cw, height: pillH)
                 }
             }
             if sessions >= 2 {
@@ -330,15 +329,15 @@ struct IslandLayout: Equatable {
         }
         return IslandLayout(mode: mode, style: .island, placement: placement, rect: r, radius: rad,
                             usesAnchoredAlignment: true, topPadding: top, detachedBelowSystem: false,
-                            bubble: bubble, cut: split, contentTop: topClearance, trailingInset: trailingInset)
+                            bubble: bubble, cut: split, contentTop: topClearance, tight: tight)
     }
 
     /// 和最左边那个菜单栏图标之间留的空。
-    static let iconGap: CGFloat = 6
+    static let iconGap: CGFloat = 3
     /// 开孔右边至少要有这么宽，才放得下律动条和「1:02:03」这样的计时。
     static let clockRoom: CGFloat = 86
-    /// 计时挪到开孔左边时，开孔左侧要占的宽度（吉祥物舞台 + 律动条 + 计时）。
-    static let leftContentWidth: CGFloat = 156
+    /// 窄胶囊在开孔两边各占的宽度。连开孔一共 118pt，和系统灵动岛的胶囊差不多宽。
+    static let tightEar: CGFloat = 29.5
 
     /// 居中锚定时胶囊偏离面板中线多少。居中的形态恒为 0，展开和收起仍是同一个视图在形变。
     var anchorOffsetX: CGFloat {

@@ -22,23 +22,29 @@ final class MenuBarIconsTests: XCTestCase {
         try XCTSkipIf(Settings.shared.placement.isCorner, "Corner placement never touches the menu bar")
     }
 
-    func testCrowdedMenuBarMovesClockAndBubbleLeftOfTheCutout() throws {
+    func testCrowdedMenuBarNarrowsThePillAroundTheCutout() throws {
         let icons = 818 - panelMinX
         let cut = CGRect(x: 530.5, y: 0, width: 59, height: 40)
         let L = compact(geo, icons: icons)
+        XCTAssertTrue(L.tight)
+        XCTAssertEqual(L.rect.midX, cut.midX, "The pill stays centered on the cutout")
+        XCTAssertEqual(L.anchorOffsetX, 0)
         XCTAssertLessThanOrEqual(L.rect.maxX, icons - IslandLayout.iconGap)
-        XCTAssertGreaterThanOrEqual(L.rect.maxX, cut.maxX + 8, "The pill still wraps the cutout")
-        XCTAssertLessThanOrEqual(L.rect.maxX - L.trailingInset, cut.minX, "The clock ends before the cutout")
-        XCTAssertGreaterThanOrEqual(cut.minX - L.rect.minX, IslandLayout.leftContentWidth)
+        XCTAssertEqual(cut.minX - L.rect.minX, IslandLayout.tightEar, "Room for the mascot")
+        XCTAssertEqual(L.rect.maxX - cut.maxX, IslandLayout.tightEar, "Room for the short clock")
         let bubble = try XCTUnwrap(L.bubble)
         XCTAssertLessThan(bubble.maxX, L.rect.minX)
         XCTAssertGreaterThan(bubble.minX, 0)
     }
 
+    func testShortClock() {
+        XCTAssertEqual([-1, 41, 60, 641, 3599, 7300].map { shortClockText($0) }, ["0s", "41s", "1m", "10m", "59m", "2h"])
+    }
+
     func testRoomyOrUnknownMenuBarKeepsTheCenteredPill() throws {
         let free = compact(geo, icons: nil)
         XCTAssertEqual(free.anchorOffsetX, 0)
-        XCTAssertEqual(free.trailingInset, 12)
+        XCTAssertFalse(free.tight)
         XCTAssertGreaterThan(try XCTUnwrap(free.bubble).minX, free.rect.maxX)
         XCTAssertEqual(compact(geo, icons: free.bubble!.maxX + IslandLayout.iconGap), free)
         // 只差小圆泡放不下：胶囊不动，小圆泡换到左边。
@@ -53,10 +59,11 @@ final class MenuBarIconsTests: XCTestCase {
         external.hasCutout = false
         for g in [geo, external] {
             for sessions in 1...3 {
-                for x in stride(from: CGFloat(604), through: 900, by: 1) {
+                for x in stride(from: CGFloat(g.hasCutout ? 601 : 400), through: 900, by: 1) {
                     let L = compact(g, sessions: sessions, icons: x)
                     XCTAssertLessThanOrEqual(L.rect.maxX, x - IslandLayout.iconGap, "icons at \(x)")
-                    XCTAssertGreaterThanOrEqual(L.rect.width, 180, "icons at \(x)")
+                    XCTAssertGreaterThanOrEqual(L.rect.width, g.cutout.width + 16, "icons at \(x)")
+                    if g.hasCutout || x >= 600 { XCTAssertEqual(L.rect.midX, 560, accuracy: 0.01, "icons at \(x)") }
                     if let b = L.bubble {
                         XCTAssertLessThanOrEqual(b.maxX, x - IslandLayout.iconGap)
                         XCTAssertFalse(b.intersects(L.rect))
@@ -68,7 +75,6 @@ final class MenuBarIconsTests: XCTestCase {
 
     func testExpandedPanelStaysCenteredAndSystemActivityKeepsItsOwnLayout() {
         XCTAssertEqual(compact(geo, icons: 622, peek: true).anchorOffsetX, 0)
-        XCTAssertNotEqual(compact(geo, icons: 622).anchorOffsetX, 0)
         let system = CGRect(x: 500.5, y: 6, width: 119.5, height: 34)
         XCTAssertEqual(compact(geo, icons: 651, system: system), compact(geo, icons: nil, system: system))
     }

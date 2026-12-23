@@ -418,6 +418,7 @@ struct CompactHeaderBar: View {
         let barH = barH
         let perchY = perchY
         let ease = perchEase
+        let tight = layout.tight && !isExpanded
         HStack(alignment: .top, spacing: 0) {
             // 左耳：实时像素吉祥物舞台（60fps PixelStage，不触发 SwiftUI 整树排版）
             PixelStage(label: "stage", active: !sessions.isEmpty) { P, size, now, rects in
@@ -425,13 +426,16 @@ struct CompactHeaderBar: View {
                 rects = StageScenes.compact(P, size: size, now: now, store: store, monitor: monitor, single: single,
                                             barH: barH, baseY: y)
             }
-            .frame(width: isExpanded ? 110 : max(68, layout.leftZone.upperBound - layout.leftZone.lowerBound + 12),
+            .frame(width: isExpanded ? 110 : tight ? layout.cut.minX - layout.rect.minX + 5 : max(68, layout.leftZone.upperBound - layout.leftZone.lowerBound + 12),
                    height: barH + 24, alignment: .top)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: tight ? 0 : 8)
 
             // 右耳：主题色迷你律动条（等你确认时切珊瑚红脉动感叹号）+ 实时计时
-            if let first = sessions.first {
+            if tight {
+                tightEar(sessions.first)
+                    .frame(width: layout.rect.maxX - layout.cut.maxX, height: barH)
+            } else if let first = sessions.first {
                 HStack(spacing: 6) {
                     if store.quietCompletions > 0 {
                         Circle().fill(Pal.allAccent).frame(width:5,height:5)
@@ -455,19 +459,47 @@ struct CompactHeaderBar: View {
                     }
                 }
                 .frame(height: barH)
-                .padding(.trailing, isExpanded ? 14 : layout.trailingInset)
+                .padding(.trailing, isExpanded ? 14 : 12)
             } else if store.quietCompletions > 0 {
                 HStack(spacing:5) {
                     Circle().fill(Pal.allAccent).frame(width:6,height:6)
                     Text(L("\(store.quietCompletions) 件完成","\(store.quietCompletions) done"))
                         .font(Pal.label(11.5)).foregroundStyle(Pal.ink2)
-                }.frame(height:barH).padding(.trailing, isExpanded ? 12 : layout.trailingInset)
+                }.frame(height:barH).padding(.trailing,12)
             }
         }
         // 坐在分段开关上时往右挪一点，避开胶囊左端的圆角
-        .padding(.leading, isExpanded ? (perchY != nil ? 18 : 8) : 4)
+        // 窄胶囊里舞台自带的 10pt 留白太多，往回收 5pt，吉祥物正好站在圆角和开孔之间
+        .padding(.leading, isExpanded ? (perchY != nil ? 18 : 8) : (tight ? -5 : 4))
         .frame(height: barH, alignment: .top)
         .allowsHitTesting(false)
+    }
+
+    /// 窄胶囊的右耳：等你确认时是红色感叹号，平时是短计时。有没看过的完成时，上方多一个小圆点。
+    @ViewBuilder
+    private func tightEar(_ first: PalSession?) -> some View {
+        let font = Font.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit()
+        if let first, first.waiting {
+            ActivityPulseIndicator(color: first.agent.accent, waiting: true)
+        } else if let first {
+            TimelineView(.periodic(from: .now, by: 1)) { tl in
+                Text(shortClockText(tl.date.timeIntervalSince(first.startedAt)))
+                    .font(font)
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .overlay(alignment: .top) {
+                if store.quietCompletions > 0 {
+                    Circle().fill(Pal.allAccent).frame(width: 4, height: 4).offset(y: -6)
+                }
+            }
+        } else if store.quietCompletions > 0 {
+            HStack(spacing: 3) {
+                Circle().fill(Pal.allAccent).frame(width: 5, height: 5)
+                Text("\(store.quietCompletions)").font(font).foregroundStyle(Pal.ink2)
+            }
+        }
     }
 }
 

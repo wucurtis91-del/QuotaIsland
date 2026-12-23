@@ -2042,6 +2042,12 @@ func durationText(_ t: TimeInterval) -> String {
     return L("\(s / 3600) 小时 \(s % 3600 / 60) 分", "\(s / 3600)h \(s % 3600 / 60)m")
 }
 
+/// 窄胶囊里的短计时：41s、10m、2h。
+func shortClockText(_ t: TimeInterval) -> String {
+    let s = max(0, Int(t))
+    return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h"
+}
+
 func clockText(_ t: TimeInterval) -> String {
     let s = max(0, Int(t))
     if s >= 3600 { return String(format: "%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60) }
