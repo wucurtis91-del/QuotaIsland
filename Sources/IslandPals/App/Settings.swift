@@ -131,6 +131,8 @@ final class Settings: ObservableObject {
     @Published var pillHeight: Double { didSet { d.set(pillHeight, forKey: "pillHeight2") } }
     @Published var pillOffset: Double { didSet { d.set(pillOffset, forKey: "pillOffset2") } }
     /// 中间给系统灵动岛留的宽度（点）。
+    /// 岛亮着时把挤到开孔旁边的菜单栏图标收进「«」。
+    @Published var tidyMenuBar: Bool { didSet { d.set(tidyMenuBar, forKey: "tidyMenuBar") } }
     @Published var systemReserve: Double { didSet { d.set(systemReserve, forKey: "systemReserve") } }
     /// 灵动岛里不显示的 AI 列表。
     @Published var disabledAgents: Set<String> { didSet { d.set(Array(disabledAgents), forKey: "disabledAgents") } }
@@ -186,6 +188,7 @@ final class Settings: ObservableObject {
         celebrateMinSeconds = d.object(forKey: "celebrateMin") as? Double ?? 8
         pillHeight = d.object(forKey: "pillHeight2") as? Double ?? 35
         pillOffset = d.object(forKey: "pillOffset2") as? Double ?? 0
+        tidyMenuBar = d.object(forKey: "tidyMenuBar") as? Bool ?? true
         systemReserve = d.object(forKey: "systemReserve") as? Double ?? 140
         disabledAgents = Set(d.stringArray(forKey: "disabledAgents") ?? [])
         if let savedWidget = d.stringArray(forKey: "widgetDisabledAgents") {

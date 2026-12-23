@@ -151,6 +151,17 @@ final class SystemIslandBridge {
         DispatchQueue.main.async { self.onIconsChange?(icons) }
     }
 
+    /// 占位项动过之后，等系统重排完（连着两次读到一样）再报。主线程回调；读不到给空数组。
+    func measureIcons(previous: [CGRect]? = nil, tries: Int = 6, _ done: @escaping ([CGRect]) -> Void) {
+        queue.asyncAfter(deadline: .now() + (previous == nil ? 0.35 : 0.15)) { [weak self] in
+            guard let self else { return }
+            let icons = (self.trusted ? self.leadingIcons() : nil) ?? []
+            if icons != previous, tries > 1 { return self.measureIcons(previous: icons, tries: tries - 1, done) }
+            if !icons.isEmpty { self.lastIcons = icons }
+            DispatchQueue.main.async { done(icons) }
+        }
+    }
+
     private func publish(_ r: CGRect?) {
         guard r != lastSeen else { return }
         lastSeen = r
@@ -198,6 +209,9 @@ final class SystemIslandBridge {
         return nil
     }
 
+    /// 点开后箭头的标识会多一个 -expanded 后缀，图标临时排到开孔左边，仍以箭头为准。
+    static func isOverflowArrow(_ id: String?) -> Bool { id?.hasPrefix("menu-bar-overflow-indicator") == true }
+
     /// 藏进「«」里的图标仍报告位置，叠在箭头后面，所以有箭头时以箭头为准。
     static func leadingIcon(_ items: [(frame: CGRect, isOverflow: Bool)]) -> CGRect? {
         let shown = items.filter { $0.frame.width > 0 && $0.frame.height > 0 }
@@ -216,7 +230,7 @@ final class SystemIslandBridge {
         let icons = bars.compactMap { bar -> CGRect? in
             let kids = (attr(bar.window, kAXChildrenAttribute) as? [AXUIElement]) ?? []
             return Self.leadingIcon(kids.compactMap { k in
-                frame(k).map { ($0, (attr(k, kAXIdentifierAttribute) as? String) == "menu-bar-overflow-indicator") }
+                frame(k).map { ($0, Self.isOverflowArrow(attr(k, kAXIdentifierAttribute) as? String)) }
             })
         }
         return icons.isEmpty ? nil : icons

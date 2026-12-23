@@ -22,6 +22,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     private var systemFrameCG: CGRect?
     /// 每块屏幕最左边那个菜单栏图标（全局坐标）。换屏时同样要重新挑。
     private var iconFramesCG: [CGRect] = []
+    private let gap = MenuBarGap()
     private var escapeDirector: EscapeDirector?
     /// 用户亲手拖到屏幕上的吉祥物（从任务行，或者直接从岛上）。
     private var dragOut: DragOutDirector?
@@ -255,6 +256,9 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             }
         }.store(in: &bag)
 
+        Settings.shared.$tidyMenuBar.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.syncGap() }
+        }.store(in: &bag)
         store.$quietCompletions.removeDuplicates().dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.reposition() }
         }.store(in:&bag)
@@ -275,6 +279,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
                         self.giveBackLater(tries: 12)
                     }
                     self.wasActive = active
+                    self.syncGap()
                     if req != nil {
                         if self.model.peek { self.model.peek = false }
                         if self.model.pinned { self.model.pinned = false }
@@ -328,9 +333,19 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             self?.updateSystemActivity()
         }
         system.onIconsChange = { [weak self] frames in
-            self?.iconFramesCG = frames
-            self?.updateMenuBarIcons()
+            guard let self else { return }
+            self.iconFramesCG = frames
+            if let x = self.iconsLeadCG { self.gap.iconsMoved(to: x) }
+            self.updateMenuBarIcons()
         }
+        gap.measure = { [weak self] done in
+            self?.system.measureIcons { frames in
+                guard let self else { return }
+                if !frames.isEmpty { self.iconFramesCG = frames }
+                done(frames.isEmpty ? nil : self.iconsLeadCG)
+            }
+        }
+        gap.onStateChange = { [weak self] in self?.updateMenuBarIcons() }
         system.onTrustChange = { [weak self] t in self?.model.systemVisible = t }
         system.shouldHide = { [weak self] frame in
             guard let self else { return false }
@@ -489,10 +504,31 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     private func updateSystemActivity() {
         let local = systemFrameCG.flatMap(localSystemFrame)
         if model.systemActivity != local { model.systemActivity = local }
+        syncGap()
+    }
+
+    /// 岛所在屏幕最左边那个菜单栏图标的左边缘（全局坐标）。
+    private var iconsLeadCG: CGFloat? {
+        iconFramesCG.lazy.compactMap(localSystemFrame).first.map { $0.minX + panel.frame.minX }
+    }
+
+    /// 岛亮着、而且就在开孔两边时，才让菜单栏图标让位。
+    private func syncGap() {
+        let geo = model.geo
+        guard ourIslandActive, Settings.shared.tidyMenuBar, geo.hasCutout, geo.style == .island,
+              !Settings.shared.placement.isCorner, model.systemActivity == nil, !model.systemFirst else {
+            gap.hide()
+            return
+        }
+        let wide = IslandLayout.compute(geo: geo, settings: .shared, sessions: 2, hasBurst: false,
+                                        peek: false, peekHeight: 0, peekWidth: 0, system: nil)
+        gap.show(need: panel.frame.minX + (wide.bubble ?? wide.rect).maxX + 6,
+                 cutMaxX: panel.frame.minX + wide.cut.maxX, screenMaxX: geo.screenFrame.maxX, lead: iconsLeadCG)
     }
 
     private func updateMenuBarIcons() {
-        let x = iconFramesCG.lazy.compactMap(localSystemFrame).first?.minX
+        // 图标正在让位，岛先按原来的宽度排，不先收窄再放宽。
+        let x = gap.state == .searching ? nil : iconFramesCG.lazy.compactMap(localSystemFrame).first?.minX
         if model.iconsMinX != x { model.iconsMinX = x }
     }
 

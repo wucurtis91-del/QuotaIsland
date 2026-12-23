@@ -371,6 +371,15 @@ struct LookTabView: View {
                             }
                         }
 
+                        NightFormRow(
+                            title: L("菜单栏图标让位", "Make Room in Menu Bar"),
+                            sub: L("岛亮着时，把挤到开孔旁的图标收进「«」", "Tucks crowding icons into « while the island is on")
+                        ) {
+                            Toggle("", isOn: $settings.tidyMenuBar)
+                                .labelsHidden()
+                                .toggleStyle(NightMintToggleStyle())
+                        }
+
                         NightFormRow(title: L("系统开孔预留宽度", "Cutout Reserve Width"), last: true) {
                             NightInteractiveSlider(
                                 value: $settings.systemReserve,

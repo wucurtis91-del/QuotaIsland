@@ -37,6 +37,87 @@ final class MenuBarIconsTests: XCTestCase {
         XCTAssertGreaterThan(bubble.minX, 0)
     }
 
+    /// 按本机实测的排序数和图标左边缘，模拟占位项插在不同位置后「«」落在哪。
+    private func lead(at position: Double) -> CGFloat {
+        let bar: [(Double, CGFloat)] = [(517, 856), (479, 894), (447, 926), (409, 964), (377, 997), (345, 1029), (305, 1069), (251, 1125)]
+        return bar.last { $0.0 > position }?.1 ?? 818
+    }
+
+    func testGapSearchStopsOnceTheIslandFits() {
+        for start in stride(from: 130.0, through: 700, by: 7) {
+            var s = GapSearch(position: start), rounds = 0, v = GapSearch.Verdict.moved
+            while v == .moved, rounds < 30 { v = s.observe(leadX: lead(at: s.position), need: 953); rounds += 1 }
+            XCTAssertEqual(v, .settled, "start \(start)")
+            XCTAssertGreaterThanOrEqual(lead(at: s.position), 953, "start \(start)")
+            XCTAssertLessThanOrEqual(lead(at: s.position), 953 + GapSearch.looseSlack + 60, "start \(start)")
+            XCTAssertLessThanOrEqual(rounds, 16, "start \(start)")
+        }
+    }
+
+    func testGapSearchGivesUpWhenIconsNeverMove() {
+        var s = GapSearch(position: 420), rounds = 0, v = GapSearch.Verdict.moved
+        while v == .moved, rounds < 30 { v = s.observe(leadX: 818, need: 953); rounds += 1 }
+        XCTAssertEqual(v, .gaveUp)
+        XCTAssertLessThanOrEqual(rounds, 16)
+    }
+
+    /// 模拟系统菜单栏：占位项放得下，图标就全回来（从 818 开始）；放不下，它左边的才收进「«」。
+    private final class FakeBar: MenuBarGapItem {
+        var position: Double?, length: CGFloat = 0, badge: CGFloat = 0, placed = 0
+        let pushed: (Double) -> CGFloat
+        init(_ pushed: @escaping (Double) -> CGFloat) { self.pushed = pushed }
+        func place(position: Double, length: CGFloat) { self.position = position; self.length = length; placed += 1 }
+        func resize(_ length: CGFloat) { self.length = length }
+        func remove() { position = nil }
+        var lead: CGFloat {
+            guard let position else { return 818 }
+            let x = pushed(position) + badge
+            return length + 16 <= x - 793 ? 818 : x
+        }
+    }
+
+    func testIconsStayPutOnceTucked() {
+        UserDefaults.standard.removeObject(forKey: MenuBarGap.key)
+        let bar = FakeBar(lead(at:)), gap = MenuBarGap(bar: bar)
+        gap.measure = { $0(bar.lead) }
+        gap.show(need: 953, cutMaxX: 785.5, screenMaxX: 1512, lead: 818)
+        XCTAssertEqual(gap.state, .settled)
+        XCTAssertGreaterThanOrEqual(bar.lead, 953)
+        let placed = bar.placed
+        // 角标变宽变窄、每两秒量一次，都不该再动菜单栏。
+        for badge in [CGFloat(0), 18, -10, 18, 0, 18] {
+            bar.badge = badge
+            gap.iconsMoved(to: bar.lead)
+            gap.show(need: 953, cutMaxX: 785.5, screenMaxX: 1512, lead: bar.lead)
+        }
+        XCTAssertEqual(bar.placed, placed)
+        XCTAssertEqual(gap.state, .settled)
+    }
+
+    func testStopsTouchingTheMenuBarWhenIconsKeepComingBack() {
+        UserDefaults.standard.removeObject(forKey: MenuBarGap.key)
+        let bar = FakeBar(lead(at:)), gap = MenuBarGap(bar: bar)
+        gap.measure = { $0(bar.lead) }
+        gap.show(need: 953, cutMaxX: 785.5, screenMaxX: 1512, lead: 818)
+        for _ in 0..<20 { gap.iconsMoved(to: 818) }
+        XCTAssertEqual(gap.state, .failed)
+        XCTAssertNil(bar.position)
+        let placed = bar.placed
+        gap.show(need: 990, cutMaxX: 785.5, screenMaxX: 1512, lead: 818)
+        gap.iconsMoved(to: 818)
+        XCTAssertEqual(bar.placed, placed)
+    }
+
+    func testArrowIsRecognizedWhileItsIconsAreOpen() {
+        XCTAssertTrue(SystemIslandBridge.isOverflowArrow("menu-bar-overflow-indicator"))
+        XCTAssertTrue(SystemIslandBridge.isOverflowArrow("menu-bar-overflow-indicator-expanded"))
+        XCTAssertFalse(SystemIslandBridge.isOverflowArrow(nil))
+        // 点开时藏着的图标排在开孔左边，仍以箭头为准。
+        let open = [(CGRect(x: 184, y: 1, width: 38, height: 42), false), (CGRect(x: 470, y: 1, width: 236, height: 42), false),
+                    (CGRect(x: 982, y: 1, width: 18, height: 42), true), (CGRect(x: 1042, y: 1, width: 33, height: 42), false)]
+        XCTAssertEqual(SystemIslandBridge.leadingIcon(open)?.minX, 982)
+    }
+
     func testShortClock() {
         XCTAssertEqual([-1, 41, 60, 641, 3599, 7300].map { shortClockText($0) }, ["0s", "41s", "1m", "10m", "59m", "2h"])
     }
