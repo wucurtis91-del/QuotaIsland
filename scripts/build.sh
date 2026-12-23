@@ -40,7 +40,7 @@ if [[ -d "Resources/Mascots" ]]; then
 fi
 
 VERSION="0.4.1"
-BUILD="106"
+BUILD="107"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

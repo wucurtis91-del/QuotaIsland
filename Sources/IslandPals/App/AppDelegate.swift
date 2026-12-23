@@ -114,9 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let cards = ResetCardCenter.shared
         cards.isEnabled = { Settings.shared.isEnabled($0) }
         cards.openPage = { url, inFront in
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = inFront
-            NSWorkspace.shared.open(url, configuration: config)
+            if inFront { NSWorkspace.shared.open(url) } else { QuietPageOpener.shared.open(url) }
         }
         cards.notify = { [weak store] agent, use in store?.resetCardUsed(agent, use) }
     }

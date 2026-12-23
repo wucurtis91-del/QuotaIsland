@@ -136,4 +136,20 @@ final class ResetCardTests: XCTestCase {
         host.cacheDisplay(in: host.bounds, to: rep)
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: dir).appendingPathComponent("cards.png"))
     }
+
+    /// 自动打开页面时浏览器会自己跳到最前面，要把原来的 App 还回来；用户自己切过去的不动。
+    func testQuietOpenGivesTheFrontBack() {
+        func give(_ app: String?, previous: String? = "wechat", open: TimeInterval = 0.2, click: TimeInterval = 10, cmd: Bool = false) -> Bool {
+            QuietPageOpener.shouldGiveBack(activated: app, browser: "chrome", previous: previous,
+                                           sinceOpen: open, sinceClick: click, commandDown: cmd)
+        }
+        XCTAssertTrue(give("chrome"))
+        XCTAssertFalse(give("finder"))
+        XCTAssertFalse(give(nil))
+        XCTAssertFalse(give("chrome", previous: "chrome"), "本来就在用浏览器")
+        XCTAssertFalse(give("chrome", previous: nil))
+        XCTAssertFalse(give("chrome", open: 2, click: 0.1), "用户自己点过去的")
+        XCTAssertFalse(give("chrome", cmd: true), "⌘Tab 切过去的")
+        XCTAssertFalse(give("chrome", open: 9), "过了观察时间")
+    }
 }
