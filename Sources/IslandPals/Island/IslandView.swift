@@ -185,6 +185,7 @@ struct IslandView: View {
                 mainContainer
                     .padding(.top, L.placement.isBottom ? 0 : L.topPadding)
                     .frame(width: panelSize.width, height: panelSize.height, alignment: L.placement.swiftUIAlignment)
+                    .offset(x: L.anchorOffsetX)
             } else {
                 mainContainer
                     .offset(x: L.rect.minX, y: L.rect.minY)
@@ -194,7 +195,7 @@ struct IslandView: View {
                 bubble(size: b.size)
                     .frame(width: b.width, height: b.height)
                     .offset(x: b.minX, y: b.minY)
-                    .transition(.scale(scale: 0.25, anchor: L.placement.isRight ? .trailing : .leading).combined(with: .opacity))
+                    .transition(.scale(scale: 0.25, anchor: b.midX < L.rect.midX ? .trailing : .leading).combined(with: .opacity))
             }
 
             if let notice = store.jumpNotice, model.presented {
@@ -454,13 +455,13 @@ struct CompactHeaderBar: View {
                     }
                 }
                 .frame(height: barH)
-                .padding(.trailing, isExpanded ? 14 : 12)
+                .padding(.trailing, isExpanded ? 14 : layout.trailingInset)
             } else if store.quietCompletions > 0 {
                 HStack(spacing:5) {
                     Circle().fill(Pal.allAccent).frame(width:6,height:6)
                     Text(L("\(store.quietCompletions) 件完成","\(store.quietCompletions) done"))
                         .font(Pal.label(11.5)).foregroundStyle(Pal.ink2)
-                }.frame(height:barH).padding(.trailing,12)
+                }.frame(height:barH).padding(.trailing, isExpanded ? 12 : layout.trailingInset)
             }
         }
         // 坐在分段开关上时往右挪一点，避开胶囊左端的圆角

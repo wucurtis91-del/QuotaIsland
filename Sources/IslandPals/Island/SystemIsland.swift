@@ -64,6 +64,8 @@ struct SystemIslandState {
 final class SystemIslandBridge {
     /// 系统实时活动的位置（全局 CG 坐标，左上为原点）；没有就是 nil。主线程回调。
     var onActivityChange: ((CGRect?) -> Void)?
+    /// 每块屏幕最左边那个菜单栏图标（全局 CG 坐标）。只在变化时回调，主线程。
+    var onIconsChange: (([CGRect]) -> Void)?
     /// 辅助功能权限变了（主线程回调）。
     var onTrustChange: ((Bool) -> Void)?
 
@@ -110,6 +112,8 @@ final class SystemIslandBridge {
     private var tick = 0
     /// 我们的岛出来时每 0.25 秒看一次，收着时每 1 秒。由岛窗口设置。
     var fast = false
+    private var lastIcons: [CGRect]?
+    private var iconsReadAt: TimeInterval = 0
 
     private func poll(forced: Bool = false) {
         guard !busy else { return }
@@ -133,6 +137,18 @@ final class SystemIslandBridge {
             return accepted
         })
         publish(state.occupiedFrame)
+        refreshIcons(forced: forced)
+    }
+
+    /// 图标很少变，岛亮着时两秒量一次，切换桌面或应用时马上量。岛收着时沿用上次的结果。
+    private func refreshIcons(forced: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard lastIcons == nil || (fast && (forced || now - iconsReadAt >= 2)) else { return }
+        iconsReadAt = now
+        guard let icons = leadingIcons(), icons != lastIcons else { return }
+        lastIcons = icons
+        slog("菜单栏图标从 \(icons.map { "\(Int($0.minX))" }.joined(separator: " / ")) 开始")
+        DispatchQueue.main.async { self.onIconsChange?(icons) }
     }
 
     private func publish(_ r: CGRect?) {
@@ -180,6 +196,30 @@ final class SystemIslandBridge {
                                             description: attr(k, kAXDescriptionAttribute) as? String))
         }
         return nil
+    }
+
+    /// 藏进「«」里的图标仍报告位置，叠在箭头后面，所以有箭头时以箭头为准。
+    static func leadingIcon(_ items: [(frame: CGRect, isOverflow: Bool)]) -> CGRect? {
+        let shown = items.filter { $0.frame.width > 0 && $0.frame.height > 0 }
+        return shown.first(where: \.isOverflow)?.frame ?? shown.map(\.frame).min { $0.minX < $1.minX }
+    }
+
+    /// 只读每块屏幕菜单栏右侧图标的位置，不读名字，也不碰菜单。读不到时返回 nil，沿用上次的结果。
+    private func leadingIcons() -> [CGRect]? {
+        guard let app = agentApp(), let windows = attr(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        // 每个桌面各有一份同样位置的菜单栏窗口，同一位置只读一份。
+        var bars: [(frame: CGRect, window: AXUIElement)] = []
+        for w in windows where (attr(w, kAXSubroleAttribute) as? String) == (kAXDialogSubrole as String) {
+            guard let f = frame(w), f.height > 0, f.height <= 60, !bars.contains(where: { $0.frame == f }) else { continue }
+            bars.append((f, w))
+        }
+        let icons = bars.compactMap { bar -> CGRect? in
+            let kids = (attr(bar.window, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            return Self.leadingIcon(kids.compactMap { k in
+                frame(k).map { ($0, (attr(k, kAXIdentifierAttribute) as? String) == "menu-bar-overflow-indicator") }
+            })
+        }
+        return icons.isEmpty ? nil : icons
     }
 
     // MARK: 藏

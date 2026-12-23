@@ -20,6 +20,8 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
     let system = SystemIslandBridge()
     // 系统胶囊不动时桥接层不会再回调。保留全局坐标，换屏时重新判断是否同屏。
     private var systemFrameCG: CGRect?
+    /// 每块屏幕最左边那个菜单栏图标（全局坐标）。换屏时同样要重新挑。
+    private var iconFramesCG: [CGRect] = []
     private var escapeDirector: EscapeDirector?
     /// 用户亲手拖到屏幕上的吉祥物（从任务行，或者直接从岛上）。
     private var dragOut: DragOutDirector?
@@ -325,6 +327,10 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
             self?.systemFrameCG = r
             self?.updateSystemActivity()
         }
+        system.onIconsChange = { [weak self] frames in
+            self?.iconFramesCG = frames
+            self?.updateMenuBarIcons()
+        }
         system.onTrustChange = { [weak self] t in self?.model.systemVisible = t }
         system.shouldHide = { [weak self] frame in
             guard let self else { return false }
@@ -485,6 +491,11 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         if model.systemActivity != local { model.systemActivity = local }
     }
 
+    private func updateMenuBarIcons() {
+        let x = iconFramesCG.lazy.compactMap(localSystemFrame).first?.minX
+        if model.iconsMinX != x { model.iconsMinX = x }
+    }
+
     private func cutoutCenterCG() -> CGPoint {
         let g = model.geo
         let primaryH = NSScreen.screens.first?.frame.height ?? 0
@@ -570,6 +581,7 @@ final class IslandWindowController: IslandMascotHost, DragOutHost {
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         host.frame = NSRect(origin: .zero, size: size)
         updateSystemActivity()
+        updateMenuBarIcons()
     }
 
     // MARK: 悬停展开逻辑（事件驱动，鼠标静止时零轮询，支持顶部灵动岛 + 四角悬浮岛）

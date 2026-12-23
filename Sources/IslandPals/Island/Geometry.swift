@@ -132,6 +132,8 @@ struct IslandLayout: Equatable {
     var bubble: CGRect?
     var cut: CGRect
     var contentTop: CGFloat
+    /// 收起态右侧计时离胶囊右边缘的距离。计时挪到开孔左边时，要跨过整个开孔。
+    var trailingInset: CGFloat = 12
 
     var leftZone: ClosedRange<CGFloat> {
         let inset = style == .island ? rect.height * 0.30 : 10
@@ -149,7 +151,8 @@ struct IslandLayout: Equatable {
 
     static func compute(geo: ScreenGeometry, settings: Settings, sessions: Int,
                         hasBurst: Bool, peek: Bool, peekHeight: CGFloat, peekWidth: CGFloat,
-                        replyHeight: CGFloat? = nil, system: CGRect? = nil) -> IslandLayout {
+                        replyHeight: CGFloat? = nil, system: CGRect? = nil,
+                        iconsMinX: CGFloat? = nil) -> IslandLayout {
         let placement = settings.placement
         let mode: IslandMode
         if replyHeight != nil {
@@ -285,13 +288,35 @@ struct IslandLayout: Equatable {
         let topClearance: CGFloat = geo.hasCutout ? (pillH + 6)
             : (((mode == .peek || mode == .reply) && sessions > 0) ? perchClearance : 10)
         var r: CGRect, rad: CGFloat
+        var split = mid
+        var trailingInset: CGFloat = 12
         switch mode {
         case .hidden:
             let w = max(cw, 74)
             r = CGRect(x: W / 2 - w / 2, y: top, width: w, height: pillH); rad = pillH / 2
         case .compact:
             r = CGRect(x: mid.minX - side, y: top, width: reserve + 2 * side, height: pillH); rad = pillH / 2
-            if sessions >= 2 { bubble = CGRect(x: r.maxX + 8, y: top, width: pillH, height: pillH) }
+            // 菜单栏图标紧挨着开孔往左排。胶囊和小圆泡都不能越过最左边那个图标，放不下就往左长。
+            let limit = iconsMinX.map { $0 - iconGap } ?? .infinity
+            if r.maxX > limit {
+                if !geo.hasCutout {
+                    r.origin.x = limit - r.width
+                    split = r.insetBy(dx: side, dy: 0)
+                } else if limit - cut.maxX >= clockRoom {
+                    r.size.width = limit - r.minX
+                } else {
+                    // 开孔右边只留一小段圆头，吉祥物和计时都排在开孔左边。
+                    let right = max(cut.maxX + 8, limit)
+                    let left = cut.minX - leftContentWidth
+                    r = CGRect(x: left, y: top, width: right - left, height: pillH)
+                    split = CGRect(x: left + 74, y: top, width: 0, height: pillH)
+                    trailingInset = right - cut.minX + 6
+                }
+            }
+            if sessions >= 2 {
+                let onRight = r.maxX + 8 + pillH <= limit
+                bubble = CGRect(x: onRight ? r.maxX + 8 : r.minX - 8 - pillH, y: top, width: pillH, height: pillH)
+            }
         case .expanded:
             let w = max(reserve + 2 * side, 438)
             r = CGRect(x: W / 2 - w / 2, y: top, width: w, height: topClearance + 118); rad = 32
@@ -305,7 +330,20 @@ struct IslandLayout: Equatable {
         }
         return IslandLayout(mode: mode, style: .island, placement: placement, rect: r, radius: rad,
                             usesAnchoredAlignment: true, topPadding: top, detachedBelowSystem: false,
-                            bubble: bubble, cut: mid, contentTop: topClearance)
+                            bubble: bubble, cut: split, contentTop: topClearance, trailingInset: trailingInset)
+    }
+
+    /// 和最左边那个菜单栏图标之间留的空。
+    static let iconGap: CGFloat = 6
+    /// 开孔右边至少要有这么宽，才放得下律动条和「1:02:03」这样的计时。
+    static let clockRoom: CGFloat = 86
+    /// 计时挪到开孔左边时，开孔左侧要占的宽度（吉祥物舞台 + 律动条 + 计时）。
+    static let leftContentWidth: CGFloat = 156
+
+    /// 居中锚定时胶囊偏离面板中线多少。居中的形态恒为 0，展开和收起仍是同一个视图在形变。
+    var anchorOffsetX: CGFloat {
+        guard usesAnchoredAlignment, !placement.isCorner else { return 0 }
+        return rect.midX - Self.windowSize.width / 2
     }
 }
 
@@ -321,6 +359,8 @@ final class IslandModel: ObservableObject {
     @Published var briefingExpanded = false
     @Published var presented = false
     @Published var systemActivity: CGRect?
+    /// 最左边那个菜单栏图标的左边缘（面板内坐标）；没读到就是 nil，按居中排。
+    @Published var iconsMinX: CGFloat?
     @Published var systemFirst = false
     @Published var systemVisible = false
     /// 实测到的岛面板「用量」页内容高度（不含顶栏与外边距）；首次量到前为 nil。
@@ -481,7 +521,8 @@ final class IslandModel: ObservableObject {
             peekHeight: ps.height,
             peekWidth: ps.width,
             replyHeight: replyH,
-            system: (!settings.placement.isCorner && geo.style == .island) ? systemRect() : nil
+            system: (!settings.placement.isCorner && geo.style == .island) ? systemRect() : nil,
+            iconsMinX: iconsMinX
         )
     }
 
