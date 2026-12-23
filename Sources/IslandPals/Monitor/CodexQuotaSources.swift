@@ -212,6 +212,10 @@ final class CodexAppServerSource: QuotaSource {
     let codexPath: String?
     private let codexHome: URL
     private var lastReadings: [QuotaReading] = []
+    /// 上次问到的重置卡；老版本 codex 或服务器没给时为 nil。
+    private(set) var card: ResetCard?
+    /// 上次问成功的时间。对话记录里没有重置卡，所以对话记录够新时也要隔一阵问一次。
+    private(set) var cardCheckedAt: Date?
     private var lastAttempt: Date?
     /// 出错后最早什么时候再问。
     private(set) var notBefore: Date?
@@ -283,9 +287,10 @@ final class CodexAppServerSource: QuotaSource {
         inFlight = true
         let timeout = self.timeout
         let legacy = legacyRateLimitParams
+        let hadCards = (card?.count ?? 0) > 0
         let back = stateQueue
         runner.async { [weak self] in
-            let (outcome, isLegacy) = Self.queryRateLimits(codexPath, timeout: timeout, legacy: legacy)
+            let (outcome, isLegacy) = Self.queryWithCards(codexPath, timeout: timeout, legacy: legacy, hadCards: hadCards)
             let fetchedAt = Date()
             back.async {
                 if isLegacy { self?.legacyRateLimitParams = true }
@@ -303,6 +308,8 @@ final class CodexAppServerSource: QuotaSource {
         case .result(let result):
             persistentFailures = 0
             notBeforeIsPersistent = false
+            card = Self.resetCard(result)
+            cardCheckedAt = fetchedAt
             let r = Self.parse(result, fetchedAt: fetchedAt)
             if r.isEmpty {
                 lastProblem = "app-server 的回应里没有额度数据"
@@ -356,6 +363,66 @@ final class CodexAppServerSource: QuotaSource {
         })
     }
 
+    // MARK: 重置卡
+
+    /// account/rateLimits/read 的 result → 重置卡。没有这一项（老版本、服务器没给）时为 nil。
+    static func resetCard(_ result: [String: Any]) -> ResetCard? {
+        guard let summary = result["rateLimitResetCredits"] as? [String: Any],
+              let count = QuotaValue.number(summary["availableCount"]) else { return nil }
+        let rows = (summary["credits"] as? [[String: Any]] ?? []).filter { ($0["status"] as? String) == "available" }
+        return ResetCard(count: max(0, Int(count)),
+                         expiresAt: rows.compactMap { QuotaDates.meaningful(QuotaDates.parse($0["expiresAt"])) }.min())
+    }
+
+    /// 平时不查明细（到期时间要服务器另查一次）；账号里有卡时才带上明细。
+    static func queryWithCards(_ path: String, timeout: TimeInterval, legacy: Bool, hadCards: Bool) -> (QueryOutcome, legacy: Bool) {
+        let first = queryRateLimits(path, timeout: timeout, legacy: legacy, cardDetails: hadCards)
+        guard !hadCards, !first.legacy, case .result(let r) = first.0, (resetCard(r)?.count ?? 0) > 0 else { return first }
+        let second = queryRateLimits(path, timeout: timeout, legacy: false, cardDetails: true)
+        if case .result = second.0 { return second }
+        return first
+    }
+
+    /// 用掉一张卡，额度马上回满，不能撤回。先现问一次确认有卡（自动使用时还要确认额度真的用完了），再发使用请求。
+    /// key 是这次使用的编号：没收到答复时拿同一个编号再试，服务器不会重复扣卡。会阻塞，只在后台队列上调用。
+    static func redeem(_ path: String, timeout: TimeInterval, key: String, onlyIfExhausted: Bool) -> ResetCardOutcome {
+        guard case .result(let current) = queryRateLimits(path, timeout: timeout, legacy: false).0 else { return .failed }
+        guard let card = resetCard(current), card.count > 0 else { return .noCard }
+        let now = Date()
+        if onlyIfExhausted, !ResetCardRule.isExhausted(.codex, parse(current, fetchedAt: now), now: now) { return .notExhausted }
+        switch request(path, method: "account/rateLimitResetCredit/consume", params: ["idempotencyKey": key], timeout: timeout) {
+        case .result(let r):
+            switch r["outcome"] as? String {
+            case "reset", "alreadyRedeemed": return .reset
+            case "nothingToReset": return .nothingToReset
+            case "noCredit": return .noCard
+            default: return .unconfirmed
+            }
+        case .failed, .paramsRejected:
+            // 请求已经发出去了，报错或超时都说不准服务器做没做。
+            return .unconfirmed
+        }
+    }
+
+    /// 在后台用一张卡，结果回到 stateQueue。用成功后下一次 read 马上重新问额度。
+    func redeem(key: String, onlyIfExhausted: Bool, done: @escaping (ResetCardOutcome) -> Void) {
+        guard enabled, networkUp != false, let codexPath else { done(.failed); return }
+        let timeout = self.timeout
+        let back = stateQueue
+        runner.async { [weak self] in
+            let outcome = Self.redeem(codexPath, timeout: timeout, key: key, onlyIfExhausted: onlyIfExhausted)
+            back.async {
+                if let self, outcome != .failed {
+                    self.requestSoon()
+                    self.lastAttempt = nil
+                }
+                done(outcome)
+            }
+        }
+    }
+
+    // MARK: 问 app-server
+
     enum QueryOutcome {
         case result([String: Any])
         /// persistent：等也没用的错（没登录 / API key），间隔按 2 的倍数拉长。
@@ -373,9 +440,11 @@ final class CodexAppServerSource: QuotaSource {
 
     /// 问一次额度。新版本带上 excludeResetCreditDetails；老版本不收参数时马上不带参数再问一次。
     /// legacy：已经知道是老版本，直接不带参数。返回结果，和问完之后是不是确定是老版本。
-    static func queryRateLimits(_ path: String, timeout: TimeInterval, legacy: Bool) -> (QueryOutcome, legacy: Bool) {
+    /// cardDetails：要不要连重置卡的到期时间一起查。
+    static func queryRateLimits(_ path: String, timeout: TimeInterval, legacy: Bool,
+                                cardDetails: Bool = false) -> (QueryOutcome, legacy: Bool) {
         if legacy { return (query(path, timeout: timeout, withParams: false), true) }
-        let first = query(path, timeout: timeout, withParams: true)
+        let first = query(path, timeout: timeout, withParams: true, cardDetails: cardDetails)
         guard case .paramsRejected = first else { return (first, false) }
         return (query(path, timeout: timeout, withParams: false), true)
     }
@@ -404,9 +473,17 @@ final class CodexAppServerSource: QuotaSource {
         return dirs.joined(separator: ":")
     }
 
+    /// excludeResetCreditDetails 是 account/rateLimits/read 自己的参数（GetAccountRateLimitsParams：后台轮询时
+    /// 不另查重置券明细，张数照样会给），不是 initialize 的 capabilities。
+    /// 老版本 codex 的这个请求不收参数：withParams = false 时整个 params 都不发。
+    static func query(_ path: String, timeout: TimeInterval, withParams: Bool = true, cardDetails: Bool = false) -> QueryOutcome {
+        request(path, method: "account/rateLimits/read",
+                params: withParams ? ["excludeResetCreditDetails": !cardDetails] : nil, timeout: timeout)
+    }
+
     /// 起 `codex app-server`，按顺序发三条消息，等 id 为 2 的回应。stdin 要一直开着到拿到回应为止
     /// （一关 stdin 它就退出，没做完的请求也不回了）。拿到后关 stdin，它自己退；不退就 terminate，再不退就 SIGKILL。
-    static func query(_ path: String, timeout: TimeInterval, withParams: Bool = true) -> QueryOutcome {
+    static func request(_ path: String, method: String, params: [String: Any]?, timeout: TimeInterval) -> QueryOutcome {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = ["app-server"]
@@ -447,16 +524,14 @@ final class CodexAppServerSource: QuotaSource {
             }
         }
 
-        // excludeResetCreditDetails 是 account/rateLimits/read 自己的参数（GetAccountRateLimitsParams：后台轮询时
-        // 不另查重置券明细），不是 initialize 的 capabilities。initialize 只带必填的 clientInfo。
-        // 老版本 codex 的这个请求不收参数：withParams = false 时整个 params 都不发。
-        var rateLimitsRead: [String: Any] = ["id": 2, "method": "account/rateLimits/read"]
-        if withParams { rateLimitsRead["params"] = ["excludeResetCreditDetails": true] }
+        // initialize 只带必填的 clientInfo。
+        var call: [String: Any] = ["id": 2, "method": method]
+        if let params { call["params"] = params }
         let messages: [[String: Any]] = [
             ["id": 1, "method": "initialize",
              "params": ["clientInfo": ["name": "quotaisland", "title": "QuotaIsland", "version": "1"]]],
             ["method": "initialized"],
-            rateLimitsRead,
+            call,
         ]
         var payload = Data()
         for m in messages {
@@ -498,7 +573,7 @@ final class CodexAppServerSource: QuotaSource {
         if let err = response["error"] as? [String: Any] {
             let message = err["message"] as? String ?? ""
             let msg = message.isEmpty ? "" : "：" + message.prefix(80)
-            if withParams, isRejectedParams(message) { return .paramsRejected("codex app-server 不收参数" + msg) }
+            if params != nil, isRejectedParams(message) { return .paramsRejected("codex app-server 不收参数" + msg) }
             return .failed("codex app-server 报错" + msg, persistent: isPersistentError(message))
         }
         guard let result = response["result"] as? [String: Any] else {

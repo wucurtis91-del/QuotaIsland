@@ -68,6 +68,12 @@ struct AgentQuota: Identifiable, Equatable {
     var id: String { agent.rawValue + ":" + window }
 }
 
+/// 一家账号里还没用的重置卡。只有能从官方客户端查到的才有（目前是 Codex）。
+struct ResetCard: Equatable {
+    var count: Int
+    var expiresAt: Date?          // 最早到期的那张；查不到明细或不会到期时为 nil
+}
+
 /// 监控那边往这里写，岛这边只读。
 /// 没有数据时 quotas 为空、moods 为空（都当 normal），岛照常工作。
 final class MonitorHub: ObservableObject {
@@ -76,6 +82,8 @@ final class MonitorHub: ObservableObject {
     @Published var moods: [AgentKind: PalMood] = [:]
     /// 决定这家心情的那个窗口（监控那边填；比如反重力只看 Gemini 组）。没填就按剩得最少的算。
     @Published var primaryQuota: [AgentKind: AgentQuota] = [:]
+    /// 每家还剩几张重置卡。没有这一家表示查不到，不表示没有。
+    @Published var resetCards: [AgentKind: ResetCard] = [:]
 
     func mood(for agent: AgentKind) -> PalMood { moods[agent] ?? .normal }
 

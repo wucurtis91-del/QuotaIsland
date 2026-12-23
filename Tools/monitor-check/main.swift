@@ -918,6 +918,65 @@ do {
     check(m2.count == 1 && m2[0].remainingPercent == 45, "M: Claude 接口比半小时前的缓存新，用接口的")
 }
 
+// O) 重置卡：读张数和到期时间；使用前核对；没答复时算「没确认」；开着自动时用完马上用一次
+do {
+    let home = checkBase.appendingPathComponent("fakehome")
+    let codexPath = home.appendingPathComponent(".local/bin/codex").path
+    let reqLog = FileManager.default.temporaryDirectory.appendingPathComponent("monitor-check-card-\(getpid())")
+    func requests() -> [String] {
+        ((try? String(contentsOf: reqLog, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+    setenv("FAKE_CODEX_REQ_LOG", reqLog.path, 1)
+    defer {
+        for k in ["FAKE_CODEX_REQ_LOG", "FAKE_CODEX_CARDS", "FAKE_CODEX_WEEKLY", "FAKE_CODEX_CONSUME"] { unsetenv(k) }
+        try? FileManager.default.removeItem(at: reqLog)
+    }
+    /// 跑一次使用，返回结果和发出去的使用请求。
+    func redeem(cards: String, weekly: String = "100", consume: String = "reset", auto: Bool, timeout: TimeInterval = 5) -> (ResetCardOutcome, [String]) {
+        try? FileManager.default.removeItem(at: reqLog)
+        setenv("FAKE_CODEX_CARDS", cards, 1); setenv("FAKE_CODEX_WEEKLY", weekly, 1); setenv("FAKE_CODEX_CONSUME", consume, 1)
+        let o = CodexAppServerSource.redeem(codexPath, timeout: timeout, key: "key-1", onlyIfExhausted: auto)
+        return (o, requests().filter { $0.contains("consume") })
+    }
+    check(CodexAppServerSource.resetCard(["rateLimits": [:]]) == nil, "O: 老版本没有这一项 → 查不到，不当成 0 张")
+    check(CodexAppServerSource.resetCard(["rateLimitResetCredits": ["availableCount": 0, "credits": []]]) == ResetCard(count: 0, expiresAt: nil), "O: 0 张")
+
+    setenv("FAKE_CODEX_CARDS", "2", 1)
+    if case .result(let r) = CodexAppServerSource.queryWithCards(codexPath, timeout: 5, legacy: false, hadCards: false).0 {
+        let c = CodexAppServerSource.resetCard(r)
+        let days = (c?.expiresAt?.timeIntervalSinceNow ?? 0) / 100_000
+        check(c?.count == 2 && (4.9...5.1).contains(days), "O: 有卡时补问明细，取最早到期的可用卡（用过的不算）")
+    } else { check(false, "O: 有卡时补问明细") }
+    check(requests().count == 2, "O: 第一次发现有卡：问两次（\(requests().count)）")
+
+    var (o, sent) = redeem(cards: "1", auto: true)
+    check(o == .reset && sent.count == 1 && sent[0].contains("\"idempotencyKey\":\"key-1\""), "O: 用完了自动用 → 成功，只发一次使用请求")
+    (o, sent) = redeem(cards: "1", weekly: "58", auto: true)
+    check(o == .notExhausted && sent.isEmpty, "O: 自动使用前核对到还没用完 → 不发使用请求")
+    (o, sent) = redeem(cards: "1", weekly: "58", auto: false)
+    check(o == .reset && sent.count == 1, "O: 自己点的，没用完也照用")
+    (o, sent) = redeem(cards: "0", auto: false)
+    check(o == .noCard && sent.isEmpty, "O: 没有卡 → 不发使用请求")
+    (o, _) = redeem(cards: "1", consume: "alreadyRedeemed", auto: true)
+    check(o == .reset, "O: 同一编号已经用成过 → 算成功")
+    (o, _) = redeem(cards: "1", consume: "nothingToReset", auto: true)
+    check(o == .nothingToReset, "O: 没有能重置的窗口")
+    (o, _) = redeem(cards: "1", consume: "error", auto: true)
+    check(o == .unconfirmed, "O: 使用请求报错 → 没确认，不说「卡没动」")
+    (o, _) = redeem(cards: "1", consume: "hang", auto: true, timeout: 1)
+    check(o == .unconfirmed, "O: 使用请求没答复 → 没确认")
+    check(CodexAppServerSource.redeem("/nonexistent/codex", timeout: 1, key: "k", onlyIfExhausted: true) == .failed, "O: codex 起不来 → 没用成，卡没动")
+
+    // 什么算「用完」
+    let soon = t0.addingTimeInterval(86_400)
+    check(ResetCardRule.isExhausted(.claude, [R(.claude, "weekly", 0, reset: soon, at: t0)], now: t0), "O: 每周到 0 → 用完")
+    check(!ResetCardRule.isExhausted(.claude, [R(.claude, "5h", 0, reset: soon, at: t0), R(.claude, "weekly:fable", 0, reset: soon, at: t0),
+                                               R(.claude, "weekly", 12, reset: soon, at: t0)], now: t0), "O: 5 小时和 Fable 用完不算")
+    check(!ResetCardRule.isExhausted(.claude, [R(.claude, "weekly", 0, reset: t0.addingTimeInterval(1800), at: t0)], now: t0), "O: 半小时后就自然重置 → 不用卡")
+    check(!ResetCardRule.isExhausted(.claude, [R(.claude, "weekly", 0, reset: soon, at: t0.addingTimeInterval(-3600))], now: t0), "O: 一小时前的旧读数不算数")
+    check(!ResetCardRule.isExhausted(.codex, [R(.claude, "weekly", 0, reset: soon, at: t0)], now: t0), "O: 别家用完不算")
+}
+
 // N) 可选：真的问一次（MONITOR_CHECK_LIVE=1）。只打印条数、时间和问题，不打印令牌和账号。
 if ProcessInfo.processInfo.environment["MONITOR_CHECK_LIVE"] == "1" {
     let t = Date()
@@ -949,6 +1008,7 @@ if ProcessInfo.processInfo.environment["MONITOR_CHECK_LIVE"] == "1" {
         switch CodexAppServerSource.queryRateLimits(path, timeout: 15, legacy: false).0 {
         case .result(let res):
             let r = CodexAppServerSource.parse(res, fetchedAt: Date())
+            print("live: Codex 重置卡 \(CodexAppServerSource.resetCard(res).map { "\($0.count) 张" } ?? "查不到")")
             print(String(format: "live: codex app-server %.2fs，", Date().timeIntervalSince(t2)) + "\(r.count) 条",
                   r.map { String(format: "%@ 剩 %.1f%%", $0.windowKey, $0.remainingPercent) }.joined(separator: "，"))
         case .failed(let why, _), .paramsRejected(let why):

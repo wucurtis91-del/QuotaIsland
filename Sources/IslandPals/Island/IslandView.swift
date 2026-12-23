@@ -2225,6 +2225,10 @@ struct IslandUsageView: View {
             .fixedSize(horizontal: false, vertical: true)
             .palCard(padding: 0)
 
+            if let agent = selectedAgent, ResetCardRoute.of(agent) != nil {
+                ResetCardView(agent: agent, quotas: quotas).id(agent)
+            }
+
             QuotaInsightsView(quotas: quotas)
 
             // 卡二：左 13 周热力图（完整 13 列），右 30 天成本估算与像素柱（悬停指读局限在子视图内）

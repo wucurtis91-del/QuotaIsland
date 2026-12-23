@@ -92,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.menu = menu
 
         ReleaseUpdater.shared.startBackgroundUpdates()
+        connectResetCards()
         MonitorModule.start()
         // 已接入的 AI 如果钩子过时了（App 挪了位置、规格改了）就在后台悄悄更新；没接入过的不碰
         HookInstaller.shared.updateOnLaunch()
@@ -107,6 +108,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !ProcessInfo.processInfo.arguments.contains("--quiet") {
             store.hello()
         }
+    }
+
+    private func connectResetCards() {
+        let cards = ResetCardCenter.shared
+        cards.isEnabled = { Settings.shared.isEnabled($0) }
+        cards.openPage = { url, inFront in
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = inFront
+            NSWorkspace.shared.open(url, configuration: config)
+        }
+        cards.notify = { [weak store] agent, use in store?.resetCardUsed(agent, use) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

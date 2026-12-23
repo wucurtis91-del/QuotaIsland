@@ -169,11 +169,13 @@ struct Burst: Identifiable, Equatable {
     var animationVariant: Int = 0
     var isWorkConsent = false
     var moment: IslandMoment? = nil
+    /// 已经在浏览器里打开的网页，点卡片把那个浏览器叫到前面。
+    var openedPage: URL? = nil
     var preview = false
     var isPreview: Bool { preview || sourceSession?.isDemo == true }
     var canJump: Bool {
         !isPreview && ![.hello, .archived, .restored, .deleted].contains(kind) &&
-            (isWorkConsent || sourceSession != nil || moment?.opensPanel == true)
+            (isWorkConsent || sourceSession != nil || openedPage != nil || moment?.opensPanel == true)
     }
 }
 

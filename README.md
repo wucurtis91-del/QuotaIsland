@@ -153,12 +153,21 @@ App 要靠钩子（hooks）知道各家 agent 在做什么、什么时候等你�
 /Applications/IslandPals.app/Contents/MacOS/islandpals-hook demo all   # 演示整套动画
 ```
 
+## 重置卡
+
+「用量」页选中 Claude 或 Codex，额度下面有一张「重置卡」（官方叫 limit reset 或 reset credit，用掉一张额度马上回满，不能撤回）。
+
+- **Codex**：显示还有几张、最早哪天到期。点「立即使用」就用掉一张；额度还有剩时要再点一次确认。打开「用完时自动使用」后，每周额度到 0% 时会先向 Codex 再核对一次，确认用完了才用。
+- **Claude**：官方只让本人在 [claude.ai 的用量页](https://claude.ai/settings/usage)点「Reset for free」，没有给其他软件用的公开接口，所以 QuotaIsland 不代点，也看不到还有没有卡。「去使用」会打开那一页；打开「用完时自动打开页面」后，每周额度到 0% 时在浏览器后台打开，并在岛上提醒你去点。
+- 自动只触发一次，之后开关自己关上。只看每周总额度（免费版 Codex 是 30 天），5 小时和单个模型的额度用完不算；离自然重置不到 1 小时也不动。
+- 使用请求没收到答复时，一小时内再试都用同一个编号，不会多扣一张。
+
 ## 额度从哪来
 
 不用装别的工具，各家的额度都直接从它们自己的官方客户端拿。App 会联网，但只做下面这几件事；不注册账号，自己不续期也不改任何登录（Claude 的登录过期时请官方 `claude` 命令行自己续，见下），不往外发对话内容：
 
 - **Claude**：读 Claude Code 自己存在钥匙串里的登录（「Claude Code-credentials」，用系统自带的 `/usr/bin/security` 只读，和 Claude Code 存它时用的是同一个命令，所以不会弹授权框）。钥匙串锁着时那一轮不读；万一读的时候弹了框、被拒绝或取消，App 就不再读（重启也不读），直到你手动点「刷新额度」。只取其中的访问令牌，大约每 2 分钟带着它向 `https://api.anthropic.com/api/oauth/usage` 问一次用量（只发到这个地址，不跟随跳转）。令牌只在内存里用，不写日志、不存盘、不发去别处；令牌大约 8 小时过期：只用桌面版 Claude 时，命令行那份登录没人续，所以令牌过期（或你点「刷新额度」时它已过期）时，App 会跑一次 `claude -p /cost`。这是 Claude Code 的本地命令，不调模型、不花额度；Claude Code 启动时会用它自己的 refresh token 把登录续好、写回钥匙串，App 再读一次就能接着问。App 自己不碰 refresh token。这次运行关掉钩子、不存对话、不连 MCP 服务器、不自动更新，万一 `/cost` 被当成提问发给了模型，就停用这一步。续不上（比如要重新登录）时隔 10 分钟起每次翻倍再试，最长 6 小时，手动刷新马上再试。思路和 [CodexBar](https://github.com/steipete/CodexBar) 一样：让 claude 自己续，不替它轮换登录。Claude Code 刚问过（`~/.claude.json` 里它自己的用量缓存够新）就不重复问；被限流或出错时隔 10 分钟以上再试，登录被拒（401/403）或服务器出错（5xx）连着发生时间隔每次翻倍，最长 6 小时，成功一次或手动刷新就恢复。
-- **Codex**：读 Codex 自己的对话记录 `~/.codex/sessions/**/rollout-*.jsonl`（只看最近改过的几个文件的末尾），里面每轮对话都记着当时的额度。Codex 闲着、记录里的主额度（5 小时 / 每周）旧了的时候，大约每 5 分钟起一次 Codex 自带的 `codex app-server`，问一次额度就关掉；登录由 Codex 自己处理，App 不读也不发 `~/.codex/auth.json`。Codex 没登录或用的是 API key 时问不到额度，间隔每次翻倍，最长 6 小时。用 npm 装的 `codex` 要 node，App 会在 codex 所在的文件夹和 Homebrew 的文件夹里找。
+- **Codex**：读 Codex 自己的对话记录 `~/.codex/sessions/**/rollout-*.jsonl`（只看最近改过的几个文件的末尾），里面每轮对话都记着当时的额度。Codex 闲着、记录里的主额度（5 小时 / 每周）旧了的时候，大约每 5 分钟起一次 Codex 自带的 `codex app-server`，问一次额度就关掉；登录由 Codex 自己处理，App 不读也不发 `~/.codex/auth.json`。Codex 没登录或用的是 API key 时问不到额度，间隔每次翻倍，最长 6 小时。用 npm 装的 `codex` 要 node，App 会在 codex 所在的文件夹和 Homebrew 的文件夹里找。重置卡的张数也从这里问（至少每半小时一次）；只有你点了「立即使用」或开了自动使用，才会通过同一个 `codex app-server` 发出使用请求。
 - **Antigravity**：自己跑 `agy usage`（由 agy 去联网），大约 5 分钟一次。
 - **[cross-ai](https://github.com/wucurtis91-del/cross-ai)（可选）**：装了的话也读它在后台整理好的 `~/AI-Shared/quota/{claude,codex,agy}.json`，Antigravity 就交给它去跑。
 - 同一个窗口有好几个来源时，用测得最新的那条。

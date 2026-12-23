@@ -62,6 +62,9 @@ final class QuotaMonitor {
             return true
         }
         guard first else { return }
+        ResetCardCenter.shared.redeem = { [weak self] onlyIfExhausted, key, done in
+            self?.redeemCodex(onlyIfExhausted: onlyIfExhausted, key: key, done: done)
+        }
         queue.async { [self] in
             loadSettings()
             trends = QuotaTrendHistory.load()
@@ -159,7 +162,9 @@ final class QuotaMonitor {
         // 只看主额度（limit_id "codex"）：只有某个模型单独的额度新，不代表 5 小时 / 每周窗口新。
         codexServer.networkUp = networkUp
         codexServer.minInterval = lowPower ? 600 : 300
-        codexServer.newestKnown = codexLogs.newestMain
+        // 对话记录里没有重置卡：每半小时至少问一次。
+        let cardFresh = codexServer.cardCheckedAt.map { now.timeIntervalSince($0) < 1800 } ?? false
+        codexServer.newestKnown = cardFresh ? codexLogs.newestMain : nil
         readings += codexServer.read(now: now)
 
         agy.networkUp = networkUp
@@ -207,6 +212,7 @@ final class QuotaMonitor {
         }
         publish(visible, newMoods,
                 moods.primary.mapValues(\.asAgentQuota))
+        checkResetCards(merged, now: now)
         scheduleNextEvent(now: now)
         let text = makeReport()
         reportLock.lock(); report = text; reportLock.unlock()
@@ -238,6 +244,32 @@ final class QuotaMonitor {
             if hub.quotas != quotas { hub.quotas = quotas }
             if hub.moods != newMoods { hub.moods = newMoods }
             if hub.primaryQuota != primary { hub.primaryQuota = primary }
+        }
+    }
+
+    // MARK: - 重置卡
+
+    /// 把卡的数量交给界面；开了「用完时自动使用」的那家要是真用完了，就用一次。
+    private func checkResetCards(_ merged: [QuotaReading], now: Date) {
+        let cards: [AgentKind: ResetCard] = codexServer.card.map { [.codex: $0] } ?? [:]
+        let exhausted = Set(AgentKind.allCases.filter { ResetCardRule.isExhausted($0, merged, now: now) })
+        let recovered = Dictionary(uniqueKeysWithValues: AgentKind.allCases.compactMap { a in
+            ResetCardRule.hasQuota(a, merged, now: now).map { (a, $0) }
+        })
+        DispatchQueue.main.async {
+            let hub = MonitorHub.shared
+            if hub.resetCards != cards { hub.resetCards = cards }
+            ResetCardCenter.shared.quotasUpdated(exhausted: exhausted, recovered: recovered, cards: cards, now: now)
+        }
+    }
+
+    private func redeemCodex(onlyIfExhausted: Bool, key: String, done: @escaping (ResetCardOutcome) -> Void) {
+        queue.async { [self] in
+            codexServer.redeem(key: key, onlyIfExhausted: onlyIfExhausted) { [weak self] outcome in
+                self?.log.notice("reset card codex auto=\(onlyIfExhausted) outcome=\(outcome.rawValue, privacy: .public)")
+                DispatchQueue.main.async { done(outcome) }
+                self?.refreshOnQueue(reason: "reset-card")
+            }
         }
     }
 

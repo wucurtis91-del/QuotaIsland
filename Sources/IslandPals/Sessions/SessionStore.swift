@@ -351,6 +351,13 @@ final class SessionStore: ObservableObject {
     /// 点击完成/提醒动画卡片，一键跳回对应原会话并立刻收起动画。
     func jumpToBurst(_ b: Burst) {
         guard b.canJump, displayedBurst?.id == b.id else { return }
+        if let page = b.openedPage {
+            burst = nil
+            if let app = NSWorkspace.shared.urlForApplication(toOpen: page) {
+                NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+            }
+            return
+        }
         if let tab = b.moment?.destination {
             burst = nil
             onShowTab?(tab)
@@ -2126,6 +2133,31 @@ extension SessionStore {
             guard let risk = risks.newRisk(q,at:now) else { continue }
             enqueue(Burst(kind:.waiting,agent:q.agent,title:L("\(q.agent.displayName) 额度提醒","\(q.agent.displayName) quota"),
                           subtitle:risk.summary,duration:4.5,jumpLabel:L("看用量","Usage"),moment:.quota))
+            break
+        }
+    }
+
+    /// 重置卡自动用掉了、替你打开了页面，或者没成：在岛上说一声。
+    func resetCardUsed(_ agent: AgentKind, _ use: ResetCardUse) {
+        let name = agent.displayName
+        switch use.outcome {
+        case .reset:
+            enqueue(Burst(kind: .done, agent: agent, title: L("\(name) 额度回满了", "\(name) quota refilled"),
+                          subtitle: L("额度用完，自动用掉了 1 张重置卡", "Ran out, so one reset was used"),
+                          duration: 6, jumpLabel: L("看用量", "Usage"), moment: .quota))
+        case .openedPage:
+            enqueue(Burst(kind: .waiting, agent: agent, title: L("\(name) 每周额度用完了", "\(name) weekly quota is out"),
+                          subtitle: L("重置页已打开，点 Reset for free 就回满", "Reset page is open. Click “Reset for free”"),
+                          duration: 10, jumpLabel: L("去点一下", "Go to page"), openedPage: ResetCardRoute.claudePage))
+        case .failed:
+            enqueue(Burst(kind: .error, agent: agent, title: L("重置卡没用成", "Reset didn't go through"),
+                          subtitle: L("卡没动，过几分钟再试", "Nothing was used. Trying again soon"),
+                          duration: 5, jumpLabel: L("看用量", "Usage"), moment: .quota))
+        case .unconfirmed:
+            enqueue(Burst(kind: .error, agent: agent, title: L("重置卡没收到确认", "Reset not confirmed"),
+                          subtitle: L("会按同一次请求再试，不会多扣", "Retrying the same request. It won't use another"),
+                          duration: 5, jumpLabel: L("看用量", "Usage"), moment: .quota))
+        case .nothingToReset, .noCard, .notExhausted:
             break
         }
     }
